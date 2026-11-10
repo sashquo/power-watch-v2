@@ -1,0 +1,27 @@
+name = "power-watch"
+account_id = "c30b810125a579d7eb37d9fbd3f32375"
+main = "src/index.js"
+compatibility_date = "2026-09-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+# Verified privately against official DTEK and the YASNO address service, 2026-10-12.
+YASNO_REGION_ID = "25"
+YASNO_DSO_ID = "902"
+YASNO_GROUP = "38.1"
+SCHEDULE_ARCHIVE_GROUP = "37.1"
+YASNO_MAPPING_VERIFIED = "true"
+ENABLE_LEGACY_VIEWER = "false"
+SCHEDULE_PROVIDER = "DTEK"
+ENERGY_NEWS_ENABLED = "true"
+
+[browser]
+binding = "SCHEDULE_BROWSER"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "power-watch"
+database_id = "1e4640fa-4104-47c1-ae3a-1d7a9a43a38f"
+migrations_dir = "migrations"

@@ -1,0 +1,18 @@
+{
+  "name": "power-watch-worker",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/schedule.test.js test/worker.test.js test/viewer.test.js test/push.test.js test/cron.test.js test/locations.test.js test/reminders.test.js test/comparison.test.js test/restoration.test.js test/provider.test.js test/push-message.test.js test/changes.test.js test/energy.test.js test/notification-policy.test.js test/actual-context.test.js test/smart.test.js",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "node scripts/check.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.148.0"
+  },
+  "overrides": {
+    "sharp": "^0.35.5"
+  }
+}

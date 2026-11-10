@@ -1,0 +1,17 @@
+**/build/
+**/.gradle/
+**/.kotlin/
+**/local.properties
+**/node_modules/
+**/.wrangler/
+**/.dev.vars*
+**/.env
+**/.env.*
+**/google-services.json
+**/service-account*.json
+**/*.jks
+**/*.keystore
+**/*.apk
+work/
+**/private-location.properties
+**/test-results/

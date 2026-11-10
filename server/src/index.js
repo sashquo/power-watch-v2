@@ -1,0 +1,226 @@
+import { parsePlannedResponse, kyivClock, kyivDate } from './schedule.js';
+import { limited, session } from './security.js';
+import { flushPush } from './push.js';
+import { viewerRoute, readRoute } from './viewer.js';
+import {receiveEvents} from './ingest.js';
+import {inserts} from './sql.js';
+import {refreshProvider,customReminders,defaultGroup,groupSchedule,matchesScheduleGroup} from './locations.js';
+import {restoration,cancelRestoredReminders,confirmedRestorationAt} from './restoration.js';
+import {plannedReminders} from './reminders.js';
+import {providerPayload,providerName} from './provider.js';
+import {canonicalPlan} from './change-math.js';
+import {refreshEnergy} from './energy.js';
+import {cancelInvalidPlanned,deliveryAllowed,currentSensorState} from './notification-policy.js';
+
+const json = (data, status = 200) => new Response(JSON.stringify(data), {
+  status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
+});
+const nowIso = () => new Date().toISOString();
+const errorText = e => e instanceof Error ? e.message : String(e);
+
+function authorized(request, env) {
+  const header = request.headers.get('Authorization') ?? '';
+  const expected = `Bearer ${env.DEVICE_TOKEN ?? ''}`;
+  if (!env.DEVICE_TOKEN || header.length !== expected.length) return false;
+  let result = 0;
+  for (let i = 0; i < header.length; i++) result |= header.charCodeAt(i) ^ expected.charCodeAt(i);
+  return result === 0;
+}
+
+function authorizedViewer(request, env) {
+  // Read-only credential must be distinct from device write credential.
+  const token = env.VIEWER_TOKEN;
+  if (!token || token === env.DEVICE_TOKEN) return false;
+  const header = request.headers.get('Authorization') ?? '';
+  const expected = `Bearer ${token}`;
+  if (header.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < header.length; i++) diff |= header.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
+
+async function getSchedule(env) {
+  const meta = await env.DB.prepare('SELECT * FROM schedule_meta WHERE singleton=1').first();
+  const group=defaultGroup(env);
+  if(!matchesScheduleGroup(meta,group))return json(await groupSchedule(env,group));
+  if (!meta) return json({state:'UNAVAILABLE', timezone:'Europe/Kyiv', days:[], slots:[]});
+  const days = await env.DB.prepare('SELECT date_local,status,source FROM schedule_days ORDER BY date_local ASC LIMIT 14').all();
+  const slots = await env.DB.prepare('SELECT id,date_local,start_utc,end_utc,status,source FROM schedule_slots ORDER BY start_utc ASC LIMIT 300').all();
+  const age=Date.now()-Date.parse(meta.fetched_at);
+  const fresh=!meta.last_error&&age>=0&&age<30*60_000;
+  return json({state:fresh?'FRESH':'STALE', timezone:'Europe/Kyiv',group:meta.group_id,provider:providerName(days.results?.[0]?.source), fetched_at:meta.fetched_at,
+    source_updated_at:meta.source_updated_at, source_error:meta.last_error??null, days:days.results??[], slots:slots.results??[]});
+}
+
+async function enqueueNotification(env, key, text, category='power', revision=null,expiresAt=null,context=null) {
+  const expires=expiresAt??new Date(Date.now()+5*60_000).toISOString();
+  await env.DB.batch([
+    env.DB.prepare('INSERT OR IGNORE INTO notification_log (notification_key,text,created_at,category,revision,expires_at,context_json) VALUES (?,?,?,?,?,?,?)').bind(key,text,nowIso(),category,revision,expires,context?JSON.stringify(context):null),
+    env.DB.prepare(`INSERT OR IGNORE INTO push_delivery(notification_key,session_hash,next_attempt_at)
+      SELECT ?,session_hash,? FROM viewer_sessions WHERE revoked_at IS NULL AND expires_at>? AND push_token IS NOT NULL
+      AND (?=0 OR schedule_group IS NULL OR schedule_group=?)`).bind(key,nowIso(),nowIso(),category.startsWith('planned')||category==='schedule'?1:0,env.YASNO_GROUP??'')
+  ]);
+}
+async function sendTelegram(env, key, text) {
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
+  // Primary channel is FCM. Enable duplicate Telegram only explicitly.
+  if (env.TELEGRAM_MODE !== 'always') {
+    const viewer = await env.DB.prepare('SELECT session_hash FROM viewer_sessions WHERE push_token IS NOT NULL AND revoked_at IS NULL AND expires_at>? LIMIT 1').bind(nowIso()).first();
+    if (viewer) return;
+  }
+  const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({chat_id: env.TELEGRAM_CHAT_ID, text, disable_notification: false})
+  });
+  if (!response.ok) throw new Error(`Telegram HTTP ${response.status}`);
+  const body = await response.json();
+  if (body.ok !== true) throw new Error('Telegram returned not-ok');
+  await env.DB.prepare('UPDATE notification_log SET sent_at=? WHERE notification_key=?').bind(nowIso(), key).run();
+}
+
+async function status(env) {
+  const readings=(await env.DB.prepare(`SELECT d.*,
+    (SELECT observed_at FROM events WHERE device_id=d.device_id AND kind='transition' ORDER BY observed_at DESC LIMIT 1) AS last_transition_at,
+    (SELECT battery_percent FROM events WHERE device_id=d.device_id ORDER BY observed_at DESC LIMIT 1) AS battery_percent
+    FROM device_state d ORDER BY d.device_id LIMIT 20`).all()).results??[];
+  const configuredGroup=defaultGroup(env);
+  const schedule=env.SCHEDULE_CONTEXT?null:await env.DB.prepare('SELECT * FROM schedule_meta WHERE singleton=1').first();
+  const scopedGroup=env.SCHEDULE_CONTEXT?.group??(matchesScheduleGroup(schedule,configuredGroup)?null:configuredGroup);
+  const day=schedule&&!scopedGroup?await env.DB.prepare('SELECT status FROM schedule_days WHERE date_local=?').bind(kyivDate(nowIso())).first():null;
+  const age=Date.now()-Date.parse(schedule?.fetched_at);
+  const scheduleFresh=!!schedule&&!schedule.last_error&&age>=0&&age<30*60_000;
+  const scheduleState = !schedule ? 'UNAVAILABLE' : !scheduleFresh ? 'STALE' : (
+    day?.status === 'ScheduleApplies' ? 'ACTIVE' :
+    day?.status === 'WaitingForSchedule' ? 'TENTATIVE' :
+    day?.status === 'EmergencyShutdowns' ? 'SUSPENDED' : day?.status==='NoOutages'?'NoOutages':'UNAVAILABLE');
+  const result={
+    api_version:1,
+    sensor_schedule_group:readings.length===1?configuredGroup:null,
+    devices: await Promise.all(readings.map(async d => ({ device_id:d.device_id, last_known_state:d.last_known_state,
+      effective_state: await currentSensorState(env,d)??'UNKNOWN',
+      last_observed_at:d.last_observed_at, last_received_at:d.last_received_at,last_transition_at:d.last_transition_at,
+      last_confirmed_restoration_at:await confirmedRestorationAt(env,d.device_id,d.last_known_state),battery_percent:d.battery_percent }))),
+    schedule: schedule ? {state:scheduleState, group:schedule.group_id, last_fetched_at:schedule.fetched_at,
+      source_updated_at:schedule.source_updated_at, fresh:!!scheduleFresh} : {state:'UNAVAILABLE'}
+  };
+  if(scopedGroup) {
+    const scoped=await groupSchedule(env,scopedGroup);
+    const day=scoped.days.find(x=>x.date_local===kyivDate(nowIso()));
+    result.schedule={state:scoped.state==='FRESH'?(day?.status==='ScheduleApplies'?'ACTIVE':day?.status==='WaitingForSchedule'?'TENTATIVE':day?.status==='EmergencyShutdowns'?'SUSPENDED':day?.status==='NoOutages'?'NoOutages':'UNAVAILABLE'):scoped.state,group:scoped.group,last_fetched_at:scoped.fetched_at,source_updated_at:scoped.source_updated_at,fresh:scoped.state==='FRESH'};
+  }
+  return json(result);
+}
+
+async function fetchSchedule(env) {
+  const { YASNO_REGION_ID: region, YASNO_DSO_ID: dso, YASNO_GROUP: group } = env;
+  if (!region || !dso || !group || env.YASNO_MAPPING_VERIFIED!=='true') return; // Guard unverified address mapping.
+  if (!/^\d+$/.test(region) || !/^\d+$/.test(dso) || !/^\d+\.\d+$/.test(group)) throw new Error('Unverified or malformed YASNO configuration');
+  const payload = await providerPayload(env);
+  const normalized = parsePlannedResponse(payload, group);
+  await refreshProvider(env,payload);
+  const content = JSON.stringify(canonicalPlan(normalized));
+  const hashBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
+  const hash = Array.from(new Uint8Array(hashBytes), x => x.toString(16).padStart(2,'0')).join('');
+  const previous = await env.DB.prepare('SELECT * FROM schedule_meta WHERE singleton=1').first();
+  const revision=previous?.group_id===group&&previous.content_hash===hash?previous.revision:crypto.randomUUID();
+  const statements = [env.DB.prepare('DELETE FROM schedule_slots'), env.DB.prepare('DELETE FROM schedule_days')];
+  statements.push(env.DB.prepare('INSERT OR IGNORE INTO schedule_revisions(id,content_hash,fetched_at,source,days_json,slots_json) VALUES(?,?,?,?,?,?)').bind(revision,hash,nowIso(),normalized.days[0]?.source??'YASNO',JSON.stringify(normalized.days),JSON.stringify(normalized.slots)));
+  statements.push(env.DB.prepare("UPDATE notification_log SET canceled_at=? WHERE revision IS NOT NULL AND revision<>? AND notification_key NOT LIKE 'group-%' AND canceled_at IS NULL").bind(nowIso(),revision));
+  statements.push(...inserts(env,'schedule_days',['date_local','status','source'],normalized.days.map(d=>[d.date_local,d.status,d.source])));
+  statements.push(...inserts(env,'schedule_slots',['id','date_local','start_minute','end_minute','start_utc','end_utc','status','source'],normalized.slots.map(s=>[s.id,s.date_local,s.start_minute,s.end_minute,s.start_utc,s.end_utc,s.status,s.source])));
+  statements.push(env.DB.prepare(`INSERT INTO schedule_meta (singleton,content_hash,fetched_at,source_updated_at,group_id,revision)
+    VALUES (1,?,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET
+    content_hash=excluded.content_hash,fetched_at=excluded.fetched_at,source_updated_at=excluded.source_updated_at,group_id=excluded.group_id,last_error=NULL,revision=excluded.revision`)
+    .bind(hash,nowIso(),normalized.sourceUpdatedAt,group,revision));
+  await env.DB.batch(statements);
+  // Group revision ingestion owns one concrete change notification for all affected days.
+}
+
+async function performCron(env) {
+  const now = new Date();
+  await ensureScheduleCurrent(env,15*60000);
+  await cancelRestoredReminders(env);
+  const meta = await env.DB.prepare('SELECT * FROM schedule_meta WHERE singleton=1').first();
+  const age=Date.now()-Date.parse(meta?.fetched_at);
+  const fresh=!!meta&&matchesScheduleGroup(meta,defaultGroup(env))&&!meta.last_error&&age>=0&&age<30*60_000;
+  if (fresh) {
+    const slots=await env.DB.prepare("SELECT * FROM schedule_slots WHERE status='ScheduleApplies' AND end_utc>? ORDER BY start_utc LIMIT 300").bind(nowIso()).all();
+    for(const n of plannedReminders(slots.results??[])) {
+      if(n.category==='planned_end'&&await restoration(env,env.YASNO_GROUP,n.slot))continue;
+      await enqueueNotification(env,`reminder:${n.kind}:${n.date}:${meta.revision}:${n.slot.id}`,n.text,n.category,meta.revision,n.expires_at,{group:env.YASNO_GROUP??null,start_utc:n.slot.start_utc,end_utc:n.slot.end_utc,kind:n.kind});
+    }
+  }
+  // Actual alerts are emitted only by Sensor transitions, never plan deviations.
+  const staleThreshold = new Date(Date.now()-15*60_000).toISOString();
+  const stale = await env.DB.prepare('SELECT * FROM device_state WHERE last_observed_at<? AND stale_notified=0').bind(staleThreshold).all();
+  for (const d of stale.results ?? []) {
+    await enqueueNotification(env, `stale:${d.device_id}:${d.last_received_at}`, 'Немає даних Sensor', 'sensor');
+    await env.DB.prepare('UPDATE device_state SET stale_notified=1 WHERE device_id=? AND last_observed_at=?').bind(d.device_id,d.last_observed_at).run();
+  }
+  // Retry queued Telegram notifications after short outage.
+  await env.DB.prepare("UPDATE notification_log SET canceled_at=? WHERE category IN ('planned_start','planned_end') AND notification_key LIKE 'reminder:%' AND canceled_at IS NULL AND (?=0 OR revision<>?)").bind(nowIso(),fresh?1:0,meta?.revision??'').run();
+  await cancelInvalidPlanned(env);
+  const pending = await env.DB.prepare('SELECT * FROM notification_log WHERE sent_at IS NULL AND canceled_at IS NULL AND expires_at>? ORDER BY created_at LIMIT 10').bind(nowIso()).all();
+  for (const n of pending.results ?? []) {
+    if(!await deliveryAllowed(env,n,n.notification_key.startsWith('power:')?await env.DB.prepare('SELECT * FROM events WHERE event_id=?').bind(n.notification_key.slice(6)).first():null))continue;
+    try { await sendTelegram(env,n.notification_key,n.text); } catch (e) { console.error('telegram_retry_failed',errorText(e)); }
+  }
+  await customReminders(env);
+  await flushPush(env);
+  if(env.ENERGY_NEWS_ENABLED==='true')await refreshEnergy(env);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM auth_limits WHERE expires_at<?').bind(nowIso()),
+    env.DB.prepare('DELETE FROM pairing_codes WHERE expires_at<?').bind(nowIso()),
+    env.DB.prepare('UPDATE viewer_sessions SET push_token=NULL WHERE expires_at<=? OR revoked_at IS NOT NULL').bind(nowIso()),
+    env.DB.prepare('DELETE FROM push_delivery WHERE sent_at<? OR session_hash IN (SELECT session_hash FROM viewer_sessions WHERE expires_at<=? OR revoked_at IS NOT NULL)').bind(new Date(Date.now()-7*86400_000).toISOString(),nowIso()),
+    env.DB.prepare('DELETE FROM notification_log WHERE created_at<?').bind(new Date(Date.now()-30*86400_000).toISOString())
+  ]);
+}
+
+async function ensureScheduleCurrent(env,retryMs=60000) {
+  if(env.YASNO_MAPPING_VERIFIED!=='true')return;
+  const meta=await env.DB.prepare('SELECT fetched_at,last_error FROM schedule_meta WHERE singleton=1').first();
+  const interval=env.SCHEDULE_PROVIDER==='DTEK'?20*60000:15*60000;
+  if(meta&&!meta.last_error&&Date.now()-Date.parse(meta.fetched_at)<interval)return;
+  // Browser quotas and source failures must not create a per-request retry storm.
+  const retry=env.SCHEDULE_PROVIDER==='DTEK'?(!meta||meta.last_error?5*60000:interval):retryMs;
+  const at=nowIso(),before=new Date(Date.now()-retry).toISOString();
+  const claim=await env.DB.prepare('INSERT INTO provider_refresh_lock(singleton,last_attempt_at) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET last_attempt_at=excluded.last_attempt_at WHERE last_attempt_at<? RETURNING singleton').bind(at,before).first();
+  if(!claim)return;
+  try{await fetchSchedule(env);}catch(e){
+    console.warn('schedule_refresh_failed',e.reason??'provider_unavailable');
+    await env.DB.prepare("UPDATE schedule_meta SET last_error='provider_unavailable' WHERE singleton=1").run();
+    await env.DB.prepare("UPDATE provider_cache SET last_error='provider_unavailable' WHERE singleton=1").run();
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const path = new URL(request.url).pathname;
+    if (path === '/health' && request.method === 'GET') return json({ok:true});
+    try {
+      if(new URL(request.url).protocol!=='https:' && env.ALLOW_LOCAL_HTTP!=='true') return json({error:'https_required'},400);
+      const deviceAuth=authorized(request,env);
+      const managed=path.startsWith('/v1/viewer/')||path.startsWith('/v1/admin/');
+      if(managed) return await viewerRoute(request,env);
+      const viewerAllowed=request.method==='GET' && (['/v1/status','/v1/events','/v1/schedule','/v1/summary','/v1/timeline','/v1/analytics','/v1/schedule/revisions','/v1/schedule/archive','/v1/schedule/stability','/v1/energy'].includes(path)||path==='/v1/changes'||/^\/v1\/changes\/[a-zA-Z0-9-]{1,80}$/.test(path));
+      let viewerAuth=viewerAllowed && (env.ENABLE_LEGACY_VIEWER==='true' && authorizedViewer(request,env));
+      let viewerSession=null;
+      if(!deviceAuth&&!viewerAuth&&viewerAllowed){viewerSession=await session(request,env);viewerAuth=!!viewerSession;}
+      if(!deviceAuth&&!viewerAuth) {
+        if(await limited(request,env))return json({error:'rate_limited'},429);
+        return json({error:'unauthorized'},401);
+      }
+      const readEnv=viewerSession?.schedule_group&&viewerSession.schedule_group!==defaultGroup(env)?{...env,SCHEDULE_CONTEXT:{group:viewerSession.schedule_group}}:env;
+      if(path==='/v1/schedule'&&request.method==='GET')await ensureScheduleCurrent(env);
+      const read=await readRoute(request,readEnv,json); if(read)return read;
+      if (path === '/v1/events' && request.method === 'POST') return await receiveEvents(request,env);
+      if (path === '/v1/status' && request.method === 'GET') return await status(readEnv);
+      if (path === '/v1/schedule' && request.method === 'GET') return await getSchedule(env);
+      return json({error:'not_found'},404);
+    } catch (e) { console.error('request_failed',e?.name??'Error'); return json({error:'internal_error'},500); }
+  },
+  async scheduled(_controller, env) {
+    try { await performCron(env); } catch (e) { console.error('cron_failed',errorText(e)); }
+  }
+};
