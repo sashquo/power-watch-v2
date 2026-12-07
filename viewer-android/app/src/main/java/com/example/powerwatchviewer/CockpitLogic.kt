@@ -44,9 +44,14 @@ fun timelineTicks(start: Long,end: Long,widthDp: Float,fontScale: Float): List<A
     val gaps=(widthDp/(56*fontScale)).toInt().coerceAtLeast(1)
     val step=(if(hours<=8)listOf(1,2,3,6) else listOf(3,6,12,24)).firstOrNull {hours/it<=gaps}?:24
     val date=Instant.ofEpochMilli(start).atZone(Kyiv).toLocalDate()
+    fun label(at: java.time.ZonedDateTime): String = when {
+        at.toLocalDate()==date.plusDays(1)&&at.hour==0&&at.minute==0 -> "24:00"
+        at.toLocalDate()>date -> at.format(java.time.format.DateTimeFormatter.ofPattern("dd.MM HH:mm"))
+        else -> "%02d:%02d".format(at.hour,at.minute)
+    }
     val ticks=mutableListOf<AxisTick>();var at=Instant.ofEpochMilli(start).atZone(Kyiv)
-    while(at.toInstant().toEpochMilli()<=end){val ms=at.toInstant().toEpochMilli();if(ms==start||ms==end||at.hour%step==0){val label=if(ms==end&&at.toLocalDate()>date)"24:00" else "%02d:00".format(at.hour);ticks+=AxisTick(ms,label)};at=at.plusHours(1)}
-    if(ticks.lastOrNull()?.at!=end)ticks+=AxisTick(end,localTime(Instant.ofEpochMilli(end).toString()))
+    while(at.toInstant().toEpochMilli()<=end){val ms=at.toInstant().toEpochMilli();if(ms==start||ms==end||at.hour%step==0)ticks+=AxisTick(ms,label(at));at=at.plusHours(1)}
+    if(ticks.lastOrNull()?.at!=end)ticks+=AxisTick(end,label(Instant.ofEpochMilli(end).atZone(Kyiv)))
     return ticks.groupBy {it.label}.flatMap {(_,same)->if(same.size>1)same.map {it.copy(label=it.label+Instant.ofEpochMilli(it.at).atZone(Kyiv).offset.toString())} else same}.sortedBy {it.at}
 }
 fun placeAxisLabels(ticks: List<AxisTick>,start: Long,end: Long,width: Float,measure: (String)->Float): List<ChartLabel> {

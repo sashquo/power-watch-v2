@@ -72,9 +72,9 @@ val SurfaceColor=Color(0xFF151A24)
     var parent by rememberSaveable {mutableStateOf("today")}
     var statisticsDetails by remember {mutableStateOf(false)}
     val saved=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-    val primary=listOf("today","changes","history")
+    val primary=listOf("today")
     fun open(key: String) {parent=tab;tab=key}
-    fun back(){tab=when(tab){"alerts","address","sensor","privacy"->"settings";"forecast"->parent.takeIf {it in primary}?:"today";else->"today"}}
+    fun back(){tab=when(tab){"alerts","address","sensor","privacy"->"settings";"forecast"->parent.takeIf {it in listOf("today","changes","history")}?:"today";else->"today"}}
     BackHandler(tab !in primary){back()}
     LaunchedEffect(tab){if(tab=="changes"){model?.refreshChanges();model?.refreshStability()}}
     LaunchedEffect(initialTab,navigationRequest){if(navigationRequest>0){tab=initialTab;if(initialTab in listOf("today","forecast"))model?.selectDate(navigationDate?:today());navigationChange?.let {model?.loadChange(it)}}}
@@ -86,11 +86,10 @@ val SurfaceColor=Color(0xFF151A24)
                 tab=="today"-> {
                     Column(Modifier.weight(1f).padding(start=7.dp,end=4.dp)) {
                         Text(s.location,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
-                        Text("Черга ${s.group}",style=MaterialTheme.typography.bodySmall,color=Muted)
                     }
-                    CompactIconButton(Icons.Default.CalendarToday,"Обрати день",{model?.selectDate(today());open("forecast")})
+                    CompactIconButton(Icons.Default.History,"Історія",{open("history")})
                 }
-                else->Text(when(tab){"changes"->"Зміни";"history"->"Аналітика";"forecast"->"Графік";"alerts"->"Сповіщення";"address"->"Адреса та черга";"sensor"->"Sensor";"privacy"->"Приватність";else->"Налаштування"},Modifier.weight(1f).padding(start=if(tab in primary)7.dp else 0.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                else->Text(when(tab){"changes","history"->"Історія";"forecast"->"Деталі дня";"alerts"->"Сповіщення";"address"->"Адреса та черга";"sensor"->"Sensor";"privacy"->"Приватність";else->"Налаштування"},Modifier.weight(1f).padding(start=if(tab in primary)7.dp else 0.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
             if(s.connected) {
                 if(tab=="history") {
@@ -102,7 +101,7 @@ val SurfaceColor=Color(0xFF151A24)
                 }
             }
         }
-    },bottomBar={if(s.connected)CompactNavigation(tab){key->tab=key;if(key=="today")model?.selectDate(today())}}) {insets->
+    }) {insets->
         saved.SaveableStateProvider(tab) {
             val scroll=rememberScrollState()
             PullToRefreshBox(isRefreshing=s.loading,onRefresh={model?.refresh()},modifier=Modifier.fillMaxSize().padding(insets)) {
@@ -112,10 +111,17 @@ val SurfaceColor=Color(0xFF151A24)
                 if(!s.connected){s.error?.let {Text(it,color=MaterialTheme.colorScheme.error)};Pairing(s,model)} else {
                     val devices=s.status?.optJSONArray("devices")?.objects().orEmpty()
                     if(devices.size>1)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){devices.forEach {d->FilterChip(s.deviceId==d.optString("device_id"),onClick={model?.selectDevice(d.getString("device_id"))},label={Text(d.getString("device_id"))})}}
+                    if(tab in listOf("history","changes"))Row(
+                        Modifier.fillMaxWidth().padding(bottom=8.dp),
+                        horizontalArrangement=Arrangement.spacedBy(8.dp)
+                    ) {
+                        CompactFilter(tab=="history","Статистика"){tab="history"}
+                        CompactFilter(tab=="changes","Зміни графіка"){tab="changes"}
+                    }
                     when(tab){
-                        "today"->CockpitToday(s,model,{tab="changes"},{model?.selectDate(today());open("forecast")})
+                        "today"->PlannerHome(s,model,{open("history")},{open("forecast")})
                         "changes"->ChangesPage(s,model)
-                        "history"->ExperienceAnalytics(s,model){date->model?.selectDate(date);open("forecast")}
+                        "history"->PlannerHistory(s,model){date->model?.selectDate(date);open("forecast")}
                         "forecast"->ForecastPage(s,model)
                         "settings"->CockpitSettings(s){open(it)}
                         "alerts"->AlertsPage(s,model)

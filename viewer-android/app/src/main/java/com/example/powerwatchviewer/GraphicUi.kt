@@ -220,6 +220,7 @@ fun graphicDay(day: JSONObject): JSONObject {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun ChangeGraphicSheet(change: JSONObject,onClose: ()->Unit) {
     var info by remember {mutableStateOf(false)}
+    var fullDay by remember {mutableStateOf(false)}
     val days=change.optJSONArray("days")?.objects().orEmpty()
     val firstPublication=days.singleOrNull()?.let {changeTimes(it).any {edit->edit.kind=="published"}}==true
     ModalBottomSheet(onDismissRequest=onClose,containerColor=SurfaceColor,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
@@ -227,7 +228,7 @@ fun graphicDay(day: JSONObject): JSONObject {
         days.forEach {d->
             val date=d.getString("date_local")
             val view=graphicDay(JSONObject().put("date_local",date))
-            val from=timestamp(view.optString("start"))!!;val to=timestamp(view.optString("end"))!!
+            val dayStart=timestamp(view.optString("start"))!!;val dayEnd=timestamp(view.optString("end"))!!
             fun snapshot(key: String): List<ChartInterval> {
                 val snap=d.optJSONObject(key)?:return emptyList()
                 val status=snap.optString("status")
@@ -237,8 +238,9 @@ fun graphicDay(day: JSONObject): JSONObject {
             val before=snapshot("before");val after=snapshot("after")
             val edits=changeTimes(d);val published=before.isEmpty()&&edits.any {it.kind=="published"}
             val changed=changedSchedulePeriods(before,after)
-            val publishedAt=change.optString("published_at").takeIf {timestamp(it)!=null}
-            Text(dayLabel(date)+(publishedAt?.let {" · опубліковано "+friendlyTime(it)}?:""),style=MaterialTheme.typography.titleSmall,color=Muted)
+            val from=if(fullDay||changed.isEmpty())dayStart else maxOf(dayStart,(changed.minOf {it.start}/3600000-1)*3600000)
+            val to=if(fullDay||changed.isEmpty())dayEnd else minOf(dayEnd,((changed.maxOf {it.end}+3599999)/3600000+1)*3600000)
+            Text(dayLabel(date),style=MaterialTheme.typography.titleSmall,color=Muted)
             if(published)Text("Перший графік на цей день",style=MaterialTheme.typography.bodySmall,color=Muted)
             else if(changed.isEmpty())edits.forEach {ShiftText(it)}
             else changed.forEach {period->
@@ -260,7 +262,7 @@ fun graphicDay(day: JSONObject): JSONObject {
             if(after.isNotEmpty())TimelineStrip("Стало",after,from,to,changed)
             else Text("Стало · —",style=MaterialTheme.typography.labelSmall,color=Muted)
             if(before.isNotEmpty()||after.isNotEmpty())GraphicAxis(from,to)
-            if(changed.isNotEmpty())Text("Контур позначає змінену ділянку",style=MaterialTheme.typography.labelSmall,color=Muted)
+            if(changed.isNotEmpty())TextButton(onClick={fullDay=!fullDay}){Text(if(fullDay)"Змінені години" else "Увесь день")}
             d.nullableNumber("delta_minutes")?.let {delta->
                 DeltaPill(signedMinutes(delta)+" без світла",if(delta>0)PowerOff else if(delta<0)PowerOn else Muted)
             }

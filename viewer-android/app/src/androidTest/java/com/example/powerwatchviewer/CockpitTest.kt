@@ -41,15 +41,15 @@ class CockpitTest {
         return ViewerState(connected=true,deviceId="TEST",status=JSONObject().put("devices",JSONArray().put(device)),location="TEST · Київ",timeline=day,schedule=schedule,changes=listOf(change),analytics=JSONObject().put("days",JSONArray().put(day)).put("totals",JSONObject().put("actual_outage_minutes",0)),offline=stale)
     }
     private fun show(s: ViewerState=fixture(),tab: String="today",width: Int=393,font: Float=1f) {compose.setContent {val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,font)){PowerTheme {Column(Modifier.requiredWidth(width.dp).fillMaxHeight()){Text("TEST · 0.9.0 · ДЕМО",modifier=Modifier.fillMaxWidth().background(Color(0xFF39465B)),color=Color.White,style=MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(s,null,tab)}}}}}}
-    @Test fun mainHasThreeDestinationsAndSettingsRetainsPush() {
-        show();compose.onNodeWithText("Зараз").assertIsDisplayed();compose.onNodeWithText("Зміни").assertIsDisplayed();compose.onNodeWithText("Аналітика").assertIsDisplayed()
+    @Test fun mainHasOneHomeAndSettingsRetainsPush() {
+        show();compose.onNodeWithContentDescription("Історія").assertIsDisplayed();compose.onNodeWithText("Зміни").assertDoesNotExist();compose.onNodeWithText("Аналітика").assertDoesNotExist()
         compose.onNodeWithContentDescription("Інші розділи").assertDoesNotExist();compose.onNodeWithText("Більше про цей день").assertDoesNotExist()
         capture("090-regression-main-393-test.png")
         compose.onNodeWithContentDescription("Налаштування").performClick();compose.onNodeWithText("Сповіщення").performClick();compose.onNodeWithText("Тестовий push").assertExists();compose.onNodeWithContentDescription("Назад").performClick();compose.onNodeWithText("Адреса та черга").assertExists()
     }
     @Test fun compactOffAndLargeTypeKeepTimelineAndControlsReachable() {
         show(fixture("POWER_OFF"),width=320,font=1.5f);compose.onAllNodesWithText("Світла немає").onFirst().assertIsDisplayed();capture("090-regression-off-320-large-test.png")
-        compose.onNodeWithContentDescription("Обрати день").performClick();compose.onNodeWithText("План і факт").performScrollTo().performClick();compose.onNodeWithText("Ніч 00–06").performScrollTo().performClick();capture("090-regression-night-320-test.png")
+        compose.onNodeWithText("План і факт").performScrollTo().performClick();compose.onNodeWithText("Ніч 00–06").performScrollTo().performClick();capture("090-regression-night-320-test.png")
         compose.onNodeWithText("Точні інтервали").performScrollTo().performClick();compose.onNodeWithText("00:00 → 01:45").performScrollTo().assertIsDisplayed();capture("090-regression-exact-intervals-test.png")
         compose.onNodeWithText("00:00 → 01:45").performClick();compose.onNodeWithText("За графіком · світла немає").assertIsDisplayed();capture("090-regression-interval-details-test.png")
     }
@@ -78,7 +78,7 @@ class CockpitTest {
         val day=JSONObject(s.timeline.toString()).put("date_local",date.toString()).put("start",date.atStartOfDay(Kyiv).toInstant().toString()).put("end",date.plusDays(1).atStartOfDay(Kyiv).toInstant().toString()).put("actual_on_minutes",60).put("actual_outage_minutes",105).put("observed_minutes",165).put("unknown_minutes",1275).put("outage_count",1).put("longest_outage_minutes",105)
         show(s.copy(analytics=JSONObject().put("days",JSONArray().put(day)).put("totals",JSONObject().put("actual_outage_minutes",105)),timeline=day,selectedDate=date.toString()),tab="history")
         compose.onAllNodesWithText("≥1:45").onLast().performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Неповні вимірювання").assertExists()
+        compose.onAllNodesWithText("≥1:45").onLast().assertExists()
         capture("090-regression-daily-statistics-test.png");compose.onNodeWithText("Вчора").performScrollTo().performClick();compose.onNodeWithText("Фактично").assertExists();compose.onNodeWithText("Без даних · 21 год 15 хв").assertExists()
     }
     @Test fun staleHeroHasNoContradictorySavedForecast() {
@@ -93,7 +93,8 @@ class CockpitTest {
     @Test fun calendarUsesTheSharedDayScreen() {
         show();compose.onNodeWithContentDescription("Обрати день").performClick()
         capture("090-regression-day-story-test.png")
-        compose.onNodeWithText("Сьогодні").performClick();compose.onNodeWithText("Обрати").assertIsDisplayed();compose.onNodeWithText("Назад").performClick()
+        compose.onNodeWithText("Обрати").assertIsDisplayed();compose.onNodeWithText("Назад").performClick()
+        compose.onNodeWithText("План і факт").performScrollTo().performClick()
         compose.onNodeWithText("Перебіг дня").assertExists()
     }
     @Test fun sevenDayAnalyticsLabelsMissingDataAndComparesOnlyCompleteDays() {
@@ -108,7 +109,7 @@ class CockpitTest {
         val days=JSONArray();for(offset in 6 downTo 0)days.put(measured(date.minusDays(offset.toLong()),if(offset==0)null else (6-offset)*30))
         val previous=JSONArray();for(offset in 13 downTo 7)previous.put(measured(date.minusDays(offset.toLong()),60))
         show(s.copy(analytics=JSONObject().put("days",days).put("totals",JSONObject().put("actual_outage_minutes",450)),previousAnalytics=JSONObject().put("days",previous)),tab="history",width=393)
-        compose.onNodeWithText("+15 хв / день").assertExists()
+        compose.onNodeWithText("+15 хв / день",substring=true).assertExists()
         compose.onNodeWithText("0–24 год").assertExists()
         compose.onNodeWithContentDescription("Сьогодні: факт —, графік —").assertExists()
         compose.onAllNodesWithText("Графік").onFirst().assertExists()

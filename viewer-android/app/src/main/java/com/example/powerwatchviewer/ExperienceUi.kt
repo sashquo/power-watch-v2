@@ -50,6 +50,8 @@ fun planIsFresh(schedule: JSONObject?,now: Long): Boolean=runCatching {schedule?
         Text("Sensor · фактичний стан",style=MaterialTheme.typography.titleMedium)
         Metric("Останній апдейт",friendlyTime(d?.optString("last_observed_at")?:""))
         Text("ДТЕК / YASNO · план",style=MaterialTheme.typography.titleMedium)
+        Metric("Черга",s.group)
+        Metric("Джерело",s.schedule?.optJSONArray("days")?.objects()?.firstOrNull()?.optString("source")?.takeIf {it.isNotBlank()}?:"—")
         Metric("Перевірка джерела",friendlyTime(s.schedule?.optString("fetched_at")?:""))
         Text(if(planIsFresh(s.schedule,System.currentTimeMillis()))"Графік перевірено" else "Лише збережений графік",color=Muted)
         Text("Sensor підтверджує факт. Графік показує очікувані години.",style=MaterialTheme.typography.bodySmall,color=Muted)
@@ -58,7 +60,7 @@ fun planIsFresh(schedule: JSONObject?,now: Long): Boolean=runCatching {schedule?
 }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun DayScreen(s: ViewerState,model: ViewerModel?) {
-    var calendar by remember {mutableStateOf(false)};var compare by rememberSaveable {mutableStateOf(false)};var details by remember {mutableStateOf(false)}
+    var calendar by remember {mutableStateOf(false)};var compare by rememberSaveable {mutableStateOf(true)};var details by remember {mutableStateOf(false)}
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         IconButton(onClick={model?.selectDate(LocalDate.parse(s.selectedDate).minusDays(1).toString())}){Icon(Icons.Default.ChevronLeft,"Попередній день")}
         TextButton(onClick={calendar=true},modifier=Modifier.weight(1f)){Icon(Icons.Default.CalendarToday,null,Modifier.size(16.dp));Spacer(Modifier.width(8.dp));Text(dayLabel(s.selectedDate),style=MaterialTheme.typography.titleMedium)}

@@ -20,7 +20,7 @@ import java.time.LocalDate
 fun intervalClock(at: String,date: String): String = runCatching {
     val time=Instant.parse(at);val next=LocalDate.parse(date).plusDays(1).atStartOfDay(Kyiv).toInstant()
     val actual=time.atZone(Kyiv).toLocalDate();val day=LocalDate.parse(date)
-    if(time==next)"24:00" else if(actual>day)"завтра ${localTime(at)}" else if(actual<day)"вчора ${localTime(at)}" else localTime(at)
+    if(time==next)"24:00" else if(actual==day.plusDays(1))"завтра ${localTime(at)}" else if(actual>day)actual.format(java.time.format.DateTimeFormatter.ofPattern("dd.MM"))+" "+localTime(at) else if(actual<day)"вчора ${localTime(at)}" else localTime(at)
 }.getOrDefault("—")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable fun Timeline(data: JSONObject?) {

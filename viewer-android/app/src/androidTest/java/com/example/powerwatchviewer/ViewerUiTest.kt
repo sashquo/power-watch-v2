@@ -42,7 +42,7 @@ class ViewerUiTest {
         model.selectDate(LocalDate.now(Kyiv).plusDays(1).toString())
         val days=org.json.JSONArray().put(JSONObject().put("date_local",today())).put(JSONObject().put("date_local",LocalDate.now(Kyiv).plusDays(1).toString()))
         compose.setContent {val state by model.state.collectAsState();PowerTheme {ViewerScreen(state.copy(connected=true,schedule=JSONObject().put("days",days)),model,"history")}}
-        compose.onNodeWithText("Зараз").performClick();compose.onNodeWithContentDescription("Обрати день").performClick()
+        compose.onNodeWithContentDescription("Назад").performClick();compose.onNodeWithText("План і факт").performScrollTo().performClick()
         compose.runOnIdle {assertEquals(today(),model.state.value.selectedDate)}
         compose.onNodeWithText("Сьогодні").assertIsDisplayed()
     }
@@ -80,7 +80,7 @@ class ViewerUiTest {
     @Test fun repeatedNotificationToSameScreenChangesCurrentTab() {
         val request=mutableLongStateOf(1L)
         compose.setContent { PowerTheme { ViewerScreen(ViewerState(connected=true),null,"today",request.longValue) } }
-        compose.onNodeWithText("Аналітика").performClick()
+        compose.onNodeWithContentDescription("Історія").performClick()
         compose.onNodeWithText("Без світла").assertExists()
         compose.runOnIdle { request.longValue++ }
         compose.onNodeWithText("Поки невідомо").assertExists()
@@ -110,7 +110,7 @@ class ViewerUiTest {
             .put("segments",org.json.JSONArray().put(JSONObject().put("start",start.toString()).put("end",start.plusSeconds(3600).toString()).put("state","POWER_OFF").put("confidence","inferred")).put(JSONObject().put("start",start.plusSeconds(3600).toString()).put("end",end.toString()).put("state","UNKNOWN").put("confidence","unknown")))
             .put("actual_outage_minutes",60).put("observed_minutes",60).put("unknown_minutes",120).put("outage_count",1).put("longest_outage_minutes",60)
         compose.setContent { PowerTheme { Column(Modifier.fillMaxSize()) { Text("ТЕСТОВІ ДАНІ · UI test",color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF49305E)).padding(4.dp),style=androidx.compose.material3.MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(ViewerState(connected=true,timeline=t),null)} } } }
-        compose.onNodeWithText("Аналітика").performClick()
+        compose.onNodeWithContentDescription("Історія").performClick()
         compose.onNodeWithContentDescription("Обрати день").performClick();compose.onNodeWithText("Дані та журнал").performScrollTo().performClick()
         compose.onNodeWithText("Найдовший запис").assertExists()
         compose.onNodeWithText("Без даних не означає без світла.").assertExists()
@@ -150,8 +150,8 @@ class ViewerUiTest {
         val s=ViewerState(connected=true,deviceId="TEST",location="TEST location",status=JSONObject().put("devices",org.json.JSONArray().put(device)),timeline=t,schedule=JSONObject().put("state","FRESH").put("fetched_at",now.toString()).put("days",org.json.JSONArray().put(JSONObject().put("date_local",today()).put("status","ScheduleApplies")).put(JSONObject().put("date_local",day.plusDays(1).toString()).put("status","ScheduleApplies"))).put("slots",org.json.JSONArray().put(slot)))
         compose.setContent { PowerTheme { Column(Modifier.fillMaxSize()) { Text("ТЕСТОВІ ДАНІ · UI test",color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF49305E)).padding(4.dp),style=androidx.compose.material3.MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(s,null)} } } }
         compose.onAllNodesWithText("Світло є").onFirst().assertExists()
-        compose.onAllNodesWithText("30 хв").onFirst().assertIsDisplayed();compose.onNodeWithText("за графіком").assertExists();compose.onNodeWithText("ДО ВІДКЛЮЧЕННЯ").assertExists()
-        compose.onNodeWithText("Факт").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("30 хв").onFirst().assertIsDisplayed();compose.onAllNodesWithText("За графіком").onFirst().assertExists();compose.onNodeWithText("До відключення").assertExists()
+        compose.onNodeWithContentDescription("Факт за день").performScrollTo().assertIsDisplayed()
         capture("dashboard-032-test.png")
         compose.onAllNodesWithText("Світло є").onFirst().performScrollTo()
         capture("dashboard-032-top-test.png")

@@ -52,7 +52,7 @@ class RedesignTest {
         compose.onAllNodesWithText("Офлайн · збережені дані").assertCountEquals(1)
         compose.onNodeWithText("Зараз офлайн").assertDoesNotExist();compose.onNodeWithText("Не оновилось. Перевір інтернет.").assertDoesNotExist()
         compose.onNodeWithText("Світла немає").assertIsDisplayed();capture("offline-051-top.png")
-        compose.onNodeWithText("Аналітика").performClick();compose.onNodeWithContentDescription("Обрати день").performClick();compose.onNodeWithText("План і факт").performClick();compose.onNodeWithText("Збіглося з планом").performScrollTo().assertIsDisplayed();compose.onNodeWithText("Поза планом").performScrollTo().assertIsDisplayed();capture("balance-051-test.png")
+        compose.onNodeWithText("План і факт").performScrollTo().performClick();compose.onNodeWithText("Збіглося з планом").performScrollTo().assertIsDisplayed();compose.onNodeWithText("Поза планом").performScrollTo().assertIsDisplayed();capture("balance-051-test.png")
         compose.onNodeWithText("Офлайн · збережені дані").performScrollTo().performClick();compose.onNodeWithText("Не оновилось. Перевір інтернет.").assertExists()
     }
     @Test fun nextWindowIsTwoTimePointsWithDuration() {

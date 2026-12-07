@@ -4,7 +4,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
 android { namespace = "com.example.powerwatchviewer"; compileSdk = 35
  defaultConfig {
-   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 16; versionName = "0.9.2"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 17; versionName = "1.0.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
    val location = Properties().apply { rootProject.file("private-location.properties").takeIf { it.exists() }?.inputStream()?.use { load(InputStreamReader(it, Charsets.UTF_8)) } }
    fun literal(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
    buildConfigField("String", "DEFAULT_STREET", literal(location.getProperty("street", "")))
