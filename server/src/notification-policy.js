@@ -24,8 +24,6 @@ export async function plannedAllowed(env,category,c,now=Date.now()) {
 }
 export async function deliveryAllowed(env,p,event,now=Date.now()) {
   if(p.category.startsWith('planned')){let c;try{c=JSON.parse(p.context_json)}catch{}return plannedAllowed(env,p.category,c,now);}
-  if(p.category==='sensor')return p.notification_key.startsWith('stale:')&&!(await env.DB.prepare('SELECT device_id FROM device_state WHERE stale_notified=0 AND last_observed_at>? LIMIT 1').bind(new Date(now-15*60000).toISOString()).first());
-  if(p.category==='schedule'){let c;try{c=JSON.parse(p.context_json)}catch{};if(c?.change_id){const latest=await env.DB.prepare('SELECT id FROM group_revisions WHERE group_id=? ORDER BY fetched_at DESC,rowid DESC LIMIT 1').bind(c.group).first();return latest?.id===c.change_id;}}
   if(p.category!=='power')return true;
   if(!event||event.kind!=='transition'||now-Date.parse(event.observed_at)<0||now-Date.parse(event.observed_at)>=5*60000)return false;
   const d=await env.DB.prepare('SELECT * FROM device_state WHERE device_id=?').bind(event.device_id).first();

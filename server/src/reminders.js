@@ -12,7 +12,7 @@ export function plannedReminders(slots,now=Date.now()) {
     ]) {
       const at=Date.parse(slot[field]),delta=at-now;
       const date=kyivDate(new Date(at).toISOString());
-      if(kind==='start'&&delta>59*60000&&delta<=60*60000)output.push({slot,category,date,kind:`hour-${kind}`,text:reminderText(slot,`hour-${kind}`,Math.ceil(delta/60000)),expires_at:new Date(Math.min(at,now+5*60000)).toISOString()});
+      if(delta>59*60000&&delta<=60*60000)output.push({slot,category,date,kind:`hour-${kind}`,text:reminderText(slot,`hour-${kind}`,Math.ceil(delta/60000)),expires_at:new Date(Math.min(at,now+5*60000)).toISOString()});
       const minutes=Math.ceil(delta/60000);
       if(kind==='end'&&minutes>=5&&minutes<=15)output.push({slot,category,date,kind:'soon-end',text:reminderText(slot,'soon-end',minutes),expires_at:new Date(Math.min(at,now+5*60000)).toISOString()});
     }

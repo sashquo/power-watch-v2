@@ -8,7 +8,7 @@ test('Cron reminders once per revision; stale and tentative plans suppressed',as
   t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-01-08T11:00:00Z')});
   const e={DB:new TestDB()};await manualImport(e,plan);await handler.scheduled({},e);await handler.scheduled({},e);
   const count=await e.DB.prepare("SELECT COUNT(*) AS n FROM notification_log WHERE category='planned_start'").first();assert.equal(count.n,1);
-  t.mock.timers.setTime(Date.parse('2026-01-08T12:45:00Z'));await e.DB.prepare('UPDATE schedule_meta SET fetched_at=?').bind(new Date().toISOString()).run();
+  t.mock.timers.setTime(Date.parse('2026-01-08T12:00:00Z'));await e.DB.prepare('UPDATE schedule_meta SET fetched_at=?').bind(new Date().toISOString()).run();
   await handler.scheduled({},e);assert.equal((await e.DB.prepare("SELECT COUNT(*) AS n FROM notification_log WHERE category='planned_end'").first()).n,1);
   t.mock.timers.setTime(Date.parse('2026-01-08T14:00:00Z'));await handler.scheduled({},e);
   assert.equal((await e.DB.prepare("SELECT COUNT(*) AS n FROM notification_log WHERE category LIKE 'planned_%' AND canceled_at IS NULL").first()).n,0);

@@ -8,7 +8,7 @@ function when(at,now) {
   return date===today?'о '+clock(at):date===tomorrow?'завтра о '+clock(at):date.slice(8)+'.'+date.slice(5,7)+' о '+clock(at);
 }
 export async function actualContext(env,event,selection=null,now=Date.now()) {
-  const on=event.state==='POWER_ON',unknown='';
+  const on=event.state==='POWER_ON',unknown=on?'Наступне відключення: час невідомий':'Повернення: час невідомий';
   const group=selection??env.YASNO_GROUP;
   if(await sensorState(env,group,now)!==event.state)return unknown;
   const device=await env.DB.prepare('SELECT device_id FROM device_state LIMIT 1').first();
@@ -23,8 +23,8 @@ export async function actualContext(env,event,selection=null,now=Date.now()) {
   const window=on?windows.find(w=>Date.parse(w.start_utc)>now):windows.find(w=>Date.parse(w.start_utc)<=now&&Date.parse(w.end_utc)>now);
   if(window) {
     if(on){const last=kyivDate(window.start_utc);let d=kyivDate(new Date(now).toISOString());while(d<=last){if(!known.has(d))return unknown;d=new Date(Date.parse(d)+86400000).toISOString().slice(0,10);}}
-    return on?'Вимкнуть '+when(window.start_utc,now):'За планом до '+when(window.end_utc,now).replace(/^о /,'').replace('завтра о ','завтра ');
+    return 'За графіком: '+(on?'вимкнуть '+when(window.start_utc,now):'увімкнуть '+when(window.end_utc,now));
   }
   const today=kyivDate(new Date(now).toISOString());
-  return unknown;
+  return on&&days.some(d=>d.date_local===today&&d.status==='NoOutages')?'Сьогодні без планових відключень':unknown;
 }

@@ -8,7 +8,7 @@ const slot={id:'TEST:2026-01-08',status:'ScheduleApplies',start_utc:'2026-01-08T
 const at=s=>Date.parse(`2026-01-08T${s}:00Z`);
 test('One-hour notices for both boundaries, no obsolete thirty-minute alert',()=>{
   const start=plannedReminders([slot],at('11:00'));assert.equal(start.length,1);assert.equal(start[0].kind,'hour-start');assert.equal(start[0].text,'Вимкнуть о 14:00');
-  const end=plannedReminders([slot],at('12:00'));assert.equal(end.length,0);
+  const end=plannedReminders([slot],at('12:00'));assert.equal(end.length,1);assert.equal(end[0].kind,'hour-end');assert.equal(end[0].text,'Увімкнуть о 15:00');
   assert.equal(plannedReminders([slot],at('11:30')).length,0);
 });
 test('Late available plan within 5–15 minutes gets one honest near-restoration notice',()=>{
@@ -25,7 +25,7 @@ test('Merged adjacent windows do not announce a fake intermediate restoration',(
 test('Tentative/emergency/NoOutages never get exact-time notices; Kyiv DST date uses the actual boundary',()=>{
   for(const status of ['WaitingForSchedule','EmergencyShutdowns','NoOutages'])assert.equal(plannedReminders([{...slot,status}],at('11:00')).length,0);
   const s={...slot,start_utc:'2026-03-28T21:00:00Z',end_utc:'2026-03-29T01:30:00Z'};
-  const end=plannedReminders([s],Date.parse('2026-03-29T01:15:00Z'))[0];assert.equal(end.date,'2026-03-29');
+  const end=plannedReminders([s],Date.parse('2026-03-29T00:30:00Z'))[0];assert.equal(end.date,'2026-03-29');
 });
 test('Cron near-end catchup is durable and does not repeat on following minutes',async t=>{
   t.mock.timers.enable({apis:['Date'],now:at('12:49')});

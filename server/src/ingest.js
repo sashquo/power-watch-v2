@@ -34,7 +34,7 @@ export async function receiveEvents(request,env) {
     const fresh=now-time<=15*60_000;
     const next={device_id:e.device_id,last_known_state:e.state,last_observed_at:e.observed_at,last_received_at:received,stale_notified:fresh?0:(previous?.stale_notified??0)};
     current.set(e.device_id,next);changed.set(e.device_id,next);
-
+    if(fresh&&previous?.stale_notified===1)notice(`online:${e.event_id}`,'Датчик на зв’язку','sensor',e.device_id);
     if(e.kind==='transition'&&previous&&previous.last_known_state!==e.state&&time>Date.parse(previous.last_observed_at)&&time<=now&&now-time<5*60_000&&time-Date.parse(previous.last_observed_at)<15*60_000) {
       notice(`power:${e.event_id}`,powerText(e.state),'power',e.device_id);
     }

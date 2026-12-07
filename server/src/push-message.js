@@ -1,4 +1,3 @@
-import {smartChange,when,atTime} from './smart-message.js';
 import {kyivDate} from './schedule.js';
 
 export function reminderId(context) {
@@ -12,12 +11,8 @@ export function pushMessage(p,event,prefs,now=Date.now()) {
   const planned=p.category.startsWith('planned');
   const identity=planned?reminderId(context)??p.notification_key:p.notification_key;
   const clock=value=>Number.isFinite(Date.parse(value))?new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value)):'—';
-  let title=event?(event.state==='POWER_ON'?'🟢 Світло є':'🔴 Світла немає'):p.category==='test'?'🔔 Тест push':p.category==='planned_start'?'🔴 Вимкнуть о '+clock(context?.start_utc):p.category==='planned_end'?'🟢 Увімкнуть о '+clock(context?.end_utc):p.category==='sensor'?'📡 Немає даних Sensor':'🔄 Графік змінено';
-  let body=event?(p.actual_info??''):planned?(p.category==='planned_start'&&context?.end_utc?'До '+when(context.end_utc,now):''):p.category==='schedule'?(context?.diff?p.text:''):p.category==='test'?'Тестове сповіщення':p.category==='sensor'?(p.notification_key.startsWith('stale:')?'Немає даних':'На зв’язку'):'';
-  if(p.category==='sensor')body='';
-  const smart=p.category==='schedule'&&context?.diff?smartChange(context.diff,prefs.schedule_threshold_minutes,now):null;
-  if(smart){title=smart.title;body=smart.body;}
-  if(planned)title=(p.category==='planned_start'?'🔴 Вимкнуть ':'🟢 Увімкнуть ')+atTime(p.category==='planned_start'?context?.start_utc:context?.end_utc,now);
+  const title=event?(event.state==='POWER_ON'?'🟢 Світло є':'🔴 Світла немає'):p.category==='test'?'🔔 Тест push':p.category==='planned_start'?'🔴 Вимкнуть о '+clock(context?.start_utc):p.category==='planned_end'?'🟢 Увімкнуть о '+clock(context?.end_utc):p.category==='sensor'?'📡 Датчик':'🔄 Графік змінено';
+  const body=event?(p.actual_info??''):planned?'За графіком':p.category==='schedule'?(context?.diff?p.text:''):p.category==='test'?'Тестове сповіщення':p.category==='sensor'?(p.notification_key.startsWith('stale:')?'Немає даних':'На зв’язку'):'';
   const expires=event?new Date(Math.min(Date.parse(p.expires_at??new Date(now+60000).toISOString()),now+60000)).toISOString():p.expires_at??new Date(now+300000).toISOString();
   const data={event_id:p.notification_key,dedupe_id:identity,title,body,expires_at:expires,
     screen:planned||p.category==='schedule'?'forecast':'today',date:p.notification_key.match(/\d{4}-\d{2}-\d{2}/)?.[0]??kyivDate(new Date(now).toISOString())};

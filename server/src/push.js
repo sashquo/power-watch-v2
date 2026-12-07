@@ -1,4 +1,3 @@
-import {smartChange} from './smart-message.js';
 import {cancelRestoredReminders} from './restoration.js';
 import { DEFAULT_PREFERENCES } from './security.js';
 import {pushMessage} from './push-message.js';
@@ -34,12 +33,11 @@ export async function flushPush(env) {
   await cancelRestoredReminders(env);
   await cancelInvalidPlanned(env);
   const now=new Date().toISOString();
-  const pending=(await env.DB.prepare(`SELECT p.*,n.text,n.category,n.created_at AS notice_created_at,n.revision AS schedule_revision,n.expires_at,n.canceled_at,n.context_json,v.push_token,v.preferences,v.schedule_group
+  const pending=(await env.DB.prepare(`SELECT p.*,n.text,n.category,n.expires_at,n.canceled_at,n.context_json,v.push_token,v.preferences,v.schedule_group
     FROM push_delivery p JOIN notification_log n USING(notification_key) JOIN viewer_sessions v USING(session_hash)
     WHERE p.sent_at IS NULL AND p.next_attempt_at<=? AND (p.lease_until IS NULL OR p.lease_until<?)
-    AND v.revoked_at IS NULL AND v.expires_at>? ORDER BY CASE n.category WHEN 'power' THEN 0 WHEN 'schedule' THEN CASE WHEN json_extract(n.context_json,'$.urgent')=1 THEN 1 ELSE 3 END WHEN 'planned_start' THEN 2 WHEN 'planned_end' THEN 2 ELSE 4 END,p.next_attempt_at LIMIT 30`).bind(now,now,now).all()).results;
+    AND v.revoked_at IS NULL AND v.expires_at>? LIMIT 30`).bind(now,now,now).all()).results;
   for(const p of pending) {
-    const decision=(reason)=>console.info(JSON.stringify({type:'push_decision',category:p.category,reason,created_at:p.notice_created_at,revision:p.schedule_revision,attempt_at:new Date().toISOString(),attempts:p.attempts}));
     const prefs={...DEFAULT_PREFERENCES,...JSON.parse(p.preferences)};
     const powerId=p.notification_key.startsWith('power:')?p.notification_key.slice(6):null;
     const event=powerId?await env.DB.prepare('SELECT * FROM events WHERE event_id=?').bind(powerId).first():null;
@@ -50,10 +48,9 @@ export async function flushPush(env) {
           .bind(now,p.notification_key,p.session_hash).run();
         continue;
       }
-      if(c?.diff){const smart=smartChange(c.diff,prefs.schedule_threshold_minutes);const text=smart?smart.title:null;if(!text){console.info(JSON.stringify({type:'push_decision',category:'schedule',reason:'below_threshold',at:new Date().toISOString()}));await env.DB.prepare("UPDATE push_delivery SET sent_at=?,last_error='below_threshold' WHERE notification_key=? AND session_hash=?").bind(now,p.notification_key,p.session_hash).run();continue;}p.text=text;}
+      if(c?.diff){const text=changeText(c.diff,prefs.schedule_threshold_minutes);if(!text){await env.DB.prepare("UPDATE push_delivery SET sent_at=?,last_error='below_threshold' WHERE notification_key=? AND session_hash=?").bind(now,p.notification_key,p.session_hash).run();continue;}p.text=text;}
     }
     if(p.canceled_at || (p.expires_at&&p.expires_at<=now) || !p.push_token || (p.category!=='test'&&!prefs[p.category]) || !powerEnabled || !await deliveryAllowed(env,p,event)) {
-      decision(p.canceled_at?'superseded':p.expires_at&&p.expires_at<=now?'event_expired':!powerEnabled||!prefs[p.category]?'user_disabled':'sensor_or_schedule_invalid');
       await env.DB.prepare('UPDATE push_delivery SET sent_at=?,last_error=? WHERE notification_key=? AND session_hash=?').bind(now,'suppressed',p.notification_key,p.session_hash).run(); continue;
     }
     const claimTime=Date.now(),claimAt=new Date(claimTime).toISOString();
@@ -61,17 +58,13 @@ export async function flushPush(env) {
     const claim=await env.DB.prepare(`UPDATE push_delivery SET lease_until=?,attempts=attempts+1 WHERE notification_key=? AND session_hash=?
       AND sent_at IS NULL AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<?) RETURNING attempts`)
       .bind(lease,p.notification_key,p.session_hash,claimAt,claimAt).first();
-    if(!claim){decision('duplicate');continue;}
+    if(!claim)continue;
     try {
       const auth=await accessToken(env);
       if(event)p.actual_info=await actualContext(env,event,p.schedule_group);
       if(!await deliveryAllowed(env,p,event)) {
         await env.DB.prepare("UPDATE push_delivery SET sent_at=?,lease_until=NULL,last_error='suppressed' WHERE notification_key=? AND session_hash=?").bind(new Date().toISOString(),p.notification_key,p.session_hash).run();continue;
       }
-      const current=await env.DB.prepare('SELECT preferences,push_token,revoked_at,expires_at,schedule_group FROM viewer_sessions WHERE session_hash=?').bind(p.session_hash).first();
-      const latestPrefs={...DEFAULT_PREFERENCES,...JSON.parse(current?.preferences??'{}')};
-      if(!current||current.schedule_group!==p.schedule_group||current.revoked_at||Date.parse(current.expires_at)<=Date.now()||current.push_token!==p.push_token||(p.category!=='test'&&!latestPrefs[p.category])||(event&&!latestPrefs[event.state==='POWER_ON'?'power_on':'power_off'])||(p.category==='schedule'&&JSON.parse(p.context_json??'null')?.diff&&!smartChange(JSON.parse(p.context_json).diff,latestPrefs.schedule_threshold_minutes))){await env.DB.prepare("UPDATE push_delivery SET sent_at=?,lease_until=NULL,last_error='user_disabled' WHERE notification_key=? AND session_hash=?").bind(new Date().toISOString(),p.notification_key,p.session_hash).run();continue;}
-      Object.assign(prefs,latestPrefs);
       // A restoration/revision may arrive while OAuth is in flight. Recheck before handing off to FCM.
       if(p.category.startsWith('planned')||p.category==='schedule') {
         const latest=await env.DB.prepare('SELECT canceled_at,expires_at FROM notification_log WHERE notification_key=?').bind(p.notification_key).first();
@@ -82,7 +75,6 @@ export async function flushPush(env) {
       const res=await fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(auth.project)}/messages:send`,{
         method:'POST',headers:{Authorization:`Bearer ${auth.token}`,'Content-Type':'application/json'},signal:AbortSignal.timeout(12000),
         body:JSON.stringify(pushMessage(p,event,prefs))});
-      console.info(JSON.stringify({type:'push_decision',category:p.category,decision:res.ok?'sent':'fcm_error',status:res.status,attempt:claim.attempts,at:new Date().toISOString()}));
       if(!res.ok) {
         const body=await res.json().catch(()=>({}));
         const unregistered=body.error?.details?.some(d=>d.errorCode==='UNREGISTERED');

@@ -104,7 +104,7 @@ test('Actual transition superseded during OAuth is suppressed rather than announ
 test('Android/Garmin payload has one concise title, absolute Kyiv time and no humorous legacy body',()=>{
   const p={notification_key:'TEST',category:'planned_start',text:'old joke',push_token:'TEST',context_json:JSON.stringify({group:'37.1',start_utc:iso(60),end_utc:iso(180),kind:'hour-start'}),expires_at:iso(5)};
   assert.equal(pushMessage(p,null,{},now).message.notification.title,'🔴 Вимкнуть о 16:00');
-  assert.equal(pushMessage(p,null,{},now).message.notification.body,'До 18:00');
+  assert.equal(pushMessage(p,null,{},now).message.notification.body,'За графіком');
   assert.equal(pushMessage({...p,category:'power'}, {state:'POWER_OFF'}, {},now).message.notification.title,'🔴 Світла немає');
   assert.equal(pushMessage({...p,category:'power'}, {state:'POWER_ON'}, {},now).message.notification.body,'');
   assert.equal(pushMessage({...p,category:'schedule'},null,{},now).message.notification.title,'🔄 Графік змінено');

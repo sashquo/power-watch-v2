@@ -94,7 +94,7 @@ test('Self-test push reports missing server config or own registration honestly'
   await e.DB.prepare('UPDATE viewer_sessions SET push_token=NULL').run();assert.equal((await viewerRoute(request(),e)).status,409);
   delete e.FCM_SERVICE_ACCOUNT;assert.equal((await viewerRoute(request(),e)).status,503);
 });
-async function fixture(category='test',preferences={}) {
+async function fixture(category='sensor',preferences={}) {
   const now=new Date().toISOString(),e={DB:new TestDB(),FCM_SERVICE_ACCOUNT:JSON.stringify({client_email:`test-${randomUUID()}@example.test`,project_id:'test-project',private_key:privateKey.export({type:'pkcs8',format:'pem'})})};
   await e.DB.prepare('INSERT INTO viewer_sessions(session_hash,installation_id,created_at,expires_at,push_token,preferences) VALUES(?,?,?,?,?,?)').bind('session','install',now,'2099-01-01T00:00:00.000Z','test-push-token',JSON.stringify(preferences)).run();
   await e.DB.prepare('INSERT INTO notification_log(notification_key,text,created_at,category,expires_at) VALUES(?,?,?,?,?)').bind('event-test','Test notification',now,category,'2099-01-01T00:00:00.000Z').run();await queuePush(e,'event-test');

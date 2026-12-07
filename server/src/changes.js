@@ -1,4 +1,3 @@
-import {smartChange} from './smart-message.js';
 import {canonicalPlan,compareVersions,changeText,substantive} from './change-math.js';
 import {hash} from './security.js';
 import {kyivDate} from './schedule.js';
@@ -15,23 +14,15 @@ export async function recordVersion(env,group,plan,at=iso(),published=null) {
   if(previous&&JSON.stringify(canonicalPlan(parsed(previous)))===canonical)return previous.id;
   const digest=await hash(canonical),id=await hash(`${group}:${previous?.id??'baseline'}:${digest}`),source=plan.days[0]?.source??'YASNO';
   const diff=compareVersions(previous?parsed(previous):null,plan);
-  const pending=await env.DB.prepare("SELECT n.* FROM notification_log n WHERE n.category='schedule' AND n.canceled_at IS NULL AND n.expires_at>? AND n.revision IN (SELECT id FROM group_revisions WHERE group_id=?) AND NOT EXISTS (SELECT 1 FROM push_delivery p WHERE p.notification_key=n.notification_key AND p.sent_at IS NOT NULL AND p.last_error IS NULL) ORDER BY n.created_at DESC LIMIT 1").bind(iso(),group).first();
-  let prior;try{prior=JSON.parse(pending?.context_json??'null')}catch{}
-  const grouping=prior?.baseline;
-  const baseline=grouping?prior.baseline:(previous?parsed(previous):null);
-  const deliveryDiff=compareVersions(baseline,plan);
-  const assessment=smartChange(deliveryDiff,0);
-  const due=assessment?.urgent?iso():grouping?new Date(Date.parse(prior.grouped_at)+180000).toISOString():new Date(Date.now()+180000).toISOString();
   const statements=[env.DB.prepare('INSERT OR IGNORE INTO group_revisions(id,group_id,content_hash,fetched_at,source,days_json,slots_json,published_at,changes_indexed) VALUES(?,?,?,?,?,?,?,?,1)').bind(id,group,digest,at,source,JSON.stringify(plan.days),JSON.stringify(plan.slots),published)];
   if(diff.length)statements.push(changeInsert(env,id,group,at,published,source,previous.id,diff));
   // Group-scoped cancellation covers retries for both default and selected schedules.
   statements.push(env.DB.prepare("UPDATE notification_log SET canceled_at=? WHERE category='schedule' AND canceled_at IS NULL AND notification_key LIKE 'group-schedule:%' AND revision<>? AND revision IN (SELECT id FROM group_revisions WHERE group_id=?)").bind(at,id,group));
   await env.DB.batch(statements);
-  const text=changeText(deliveryDiff,0);
-  if(text)console.info(JSON.stringify({type:'push_decision',category:'schedule',reason:assessment?.urgent?'urgent':'grouped',due_at:due,revision:id}));
+  const text=changeText(diff,0);
   if(text){const key=`group-schedule:${id}`,now=iso();await env.DB.batch([
-    env.DB.prepare('INSERT OR IGNORE INTO notification_log(notification_key,text,created_at,category,revision,expires_at,context_json) VALUES(?,?,?,?,?,?,?)').bind(key,text,now,'schedule',id,new Date(Date.parse(due)+300000).toISOString(),JSON.stringify({group,change_id:id,diff:deliveryDiff,baseline,grouped_at:grouping?prior.grouped_at:now,due_at:due,urgent:assessment?.urgent??false})),
-    env.DB.prepare(`INSERT OR IGNORE INTO push_delivery(notification_key,session_hash,next_attempt_at) SELECT ?,session_hash,? FROM viewer_sessions WHERE revoked_at IS NULL AND expires_at>? AND push_token IS NOT NULL AND (schedule_group=? OR (?=1 AND schedule_group IS NULL))`).bind(key,due,now,group,group===env.YASNO_GROUP?1:0)
+    env.DB.prepare('INSERT OR IGNORE INTO notification_log(notification_key,text,created_at,category,revision,expires_at,context_json) VALUES(?,?,?,?,?,?,?)').bind(key,text,now,'schedule',id,new Date(Date.now()+300000).toISOString(),JSON.stringify({group,change_id:id,diff})),
+    env.DB.prepare(`INSERT OR IGNORE INTO push_delivery(notification_key,session_hash,next_attempt_at) SELECT ?,session_hash,? FROM viewer_sessions WHERE revoked_at IS NULL AND expires_at>? AND push_token IS NOT NULL AND (schedule_group=? OR (?=1 AND schedule_group IS NULL))`).bind(key,now,now,group,group===env.YASNO_GROUP?1:0)
   ]);}
   return id;
 }
