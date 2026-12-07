@@ -1,4 +1,4 @@
-import {kyivDate,kyivMinuteToUtc} from './schedule.js';
+import {kyivDate,kyivMinuteToUtc,parsePlannedResponse} from './schedule.js';
 
 export const providerName = source => source==='DTEK'?'ДТЕК Київські електромережі · індивідуальний план':source==='MANUAL'?'Підтверджений вручну план':'ДТЕК Київські електромережі · YASNO';
 const invalid = () => new Error('provider_unavailable');
@@ -76,25 +76,69 @@ export function parseDtekPage(html,now=Date.now()) {
   return payload;
 }
 
-export async function providerPayload(env) {
-  if(env.SCHEDULE_PROVIDER==='DTEK') {
-    if(!env.SCHEDULE_BROWSER)throw invalid();
-    const response=await env.SCHEDULE_BROWSER.quickAction('content',{
-      url:'https://www.dtek-kem.com.ua/ua/shutdowns',
-      gotoOptions:{waitUntil:'domcontentloaded',timeout:6000},
-      actionTimeout:5000,
-      rejectResourceTypes:['image','font','media']
-    });
-    if(!response.ok){const e=invalid();e.reason=response.status===429?'browser_rate_limit':response.status===422?'browser_render_timeout':'browser_http_error';throw e;}
-    const raw=await response.text();if(raw.length>4_000_000)throw invalid();
+async function dtekPayload(env) {
+  if(!env.SCHEDULE_BROWSER)throw invalid();
+  const response=await env.SCHEDULE_BROWSER.quickAction('content',{
+    url:'https://www.dtek-kem.com.ua/ua/shutdowns',
+    gotoOptions:{waitUntil:'domcontentloaded',timeout:6000},
+    actionTimeout:5000,
+    rejectResourceTypes:['image','font','media']
+  });
+  if(!response.ok){const e=invalid();e.reason=response.status===429?'browser_rate_limit':response.status===422?'browser_render_timeout':'browser_http_error';throw e;}
+  const raw=await response.text();if(raw.length>4_000_000)throw invalid();
+  try {
     const body=JSON.parse(raw);
     if(body.success!==true||typeof body.result!=='string')throw invalid();
-    return parseDtekPage(body.result);
+    const payload=parseDtekPage(body.result);
+    if(env.YASNO_MAPPING_VERIFIED==='true')parsePlannedResponse(payload,env.YASNO_GROUP);
+    return payload;
+  } catch {
+    const error=invalid();error.reason='browser_invalid_plan';throw error;
   }
+}
+
+async function yasnoPayload(env) {
   const region=env.YASNO_REGION_ID??'25',dso=env.YASNO_DSO_ID??'902';
   if(!/^\d+$/.test(region)||!/^\d+$/.test(dso))throw invalid();
   const response=await fetch(`https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/${region}/dsos/${dso}/planned-outages`,{headers:{Accept:'application/json'},redirect:'manual',signal:AbortSignal.timeout(12000)});
   if(!response.ok)throw invalid();
   const raw=await response.text();if(raw.length>2_000_000)throw invalid();
-  return JSON.parse(raw);
+  const payload=JSON.parse(raw);
+  if(!object(payload)||Object.keys(payload).length>100)throw invalid();
+  return Object.fromEntries(Object.entries(payload).map(([group,item])=>[group,{...item,source:'YASNO'}]));
+}
+
+function validateFallback(payload,group,now=Date.now()) {
+  const plan=parsePlannedResponse(payload,group);
+  const today=kyivDate(new Date(now).toISOString());
+  const tomorrow=nextDate(today);
+  if(plan.days[0].date_local!==today||plan.days[1].date_local!==tomorrow)throw invalid();
+  const updated=Date.parse(plan.sourceUpdatedAt);
+  if(!Number.isFinite(updated)||updated>now+300000||updated<Date.parse(kyivMinuteToUtc(today,0))-86400000)throw invalid();
+  if(!['ScheduleApplies','NoOutages'].includes(plan.days[0].status))throw invalid();
+  for(const field of ['today','tomorrow']) {
+    const day=payload[group][field];
+    if(!['ScheduleApplies','NoOutages'].includes(day.status))continue;
+    if(day.status==='NoOutages'&&day.slots.length===0)continue;
+    let end=0;
+    for(const slot of day.slots) {
+      if(slot.start!==end)throw invalid();
+      end=slot.end;
+    }
+    if(end!==1440||day.slots.some(s=>s.type==='Definite')!==(day.status==='ScheduleApplies'))throw invalid();
+  }
+}
+
+export async function providerPayload(env) {
+  if(env.SCHEDULE_PROVIDER!=='DTEK')return yasnoPayload(env);
+  try {
+    return await dtekPayload(env);
+  } catch(error) {
+    const group=env.YASNO_GROUP;
+    if(env.YASNO_MAPPING_VERIFIED!=='true'||!/^\d{1,2}\.\d$/.test(group??''))throw error;
+    const payload=await yasnoPayload(env);
+    validateFallback(payload,group);
+    console.warn('schedule_source_fallback',error.reason??'dtek_unavailable');
+    return payload;
+  }
 }

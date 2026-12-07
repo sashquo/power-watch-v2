@@ -1,3 +1,9 @@
+# Provider recovery — 2026-12-07
+
+When the DTEK browser request fails, the Worker may use the existing public YASNO planned-outages endpoint for the privately verified group. It accepts a fallback only when today's Kyiv date has a complete published plan and a valid recent source timestamp. Waiting, emergency, incomplete, wrong-date and missing-group responses preserve the previous cache as STALE. A successful DTEK response remains authoritative.
+
+Fallback days, slots, revisions and source checks identify YASNO. Both sources use the existing API and Sensor remains the sole source of measured power state. Source checks continue under the existing shared lease, including when fallback succeeds. A subsequent valid DTEK poll restores DTEK provenance.
+
 # Worker 0.3.3: direct DTEK individual plans
 
 The existing Viewer 0.3.2 and Sensor APIs remain compatible. No Android change is required.

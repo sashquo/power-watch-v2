@@ -52,7 +52,7 @@ export async function refreshProvider(env,payload=null) {
     }
     const at=new Date().toISOString();
     await env.DB.prepare('INSERT INTO provider_cache(singleton,payload,fetched_at,last_error) VALUES(1,?,?,NULL) ON CONFLICT(singleton) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at,last_error=NULL').bind(JSON.stringify(payload),at).run();
-    await env.DB.prepare('INSERT OR IGNORE INTO provider_checks(checked_at,source,published_at) VALUES(?,?,?)').bind(at,env.SCHEDULE_PROVIDER==='DTEK'?'DTEK':'YASNO',payload[primary]?.updatedOn??null).run();
+    await env.DB.prepare('INSERT OR IGNORE INTO provider_checks(checked_at,source,published_at) VALUES(?,?,?)').bind(at,plans.get(primary)?.days[0]?.source??(env.SCHEDULE_PROVIDER==='DTEK'?'DTEK':'YASNO'),payload[primary]?.updatedOn??null).run();
     for(const [group,plan] of plans)await recordVersion(env,group,plan,at,plan.sourceUpdatedAt);
     return payload;
   } catch(e) {

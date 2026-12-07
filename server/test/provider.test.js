@@ -88,6 +88,7 @@ test('DTEK replaces empty emergency source end to end; selected groups, comparis
   assert.equal((await e.DB.prepare('SELECT source FROM schedule_revisions LIMIT 1').first()).source,'DTEK');assert.equal(e.DB.events.size,0);
 });
 test('DTEK failure preserves last good plan as STALE, suppresses reminders and limits read-triggered retries',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>new Response('',{status:503}));
   t.mock.timers.enable({apis:['Date'],now});const e=env(fixture());await handler.scheduled({},e);
   t.mock.timers.setTime(now+21*60000);let attempts=0;e.SCHEDULE_BROWSER={quickAction:async()=>{attempts++;return new Response('',{status:429});}};
   await handler.scheduled({},e);
@@ -96,6 +97,67 @@ test('DTEK failure preserves last good plan as STALE, suppresses reminders and l
   assert.equal((await e.DB.prepare("SELECT COUNT(*) n FROM notification_log WHERE category IN ('planned_start','planned_end') AND canceled_at IS NULL").first()).n,0);
   e.SCHEDULE_BROWSER=browser(fixture());t.mock.timers.setTime(now+27*60000);await handler.scheduled({},e);
   assert.equal((await(await read(e,'/v1/schedule')).json()).state,'FRESH');
+});
+
+function fallbackPlan() {
+  return {'1.1':{
+    today:{date:'2026-10-14T00:00:00+03:00',status:'ScheduleApplies',slots:[
+      {start:0,end:330,type:'NotPlanned'},{start:330,end:450,type:'Definite'},{start:450,end:1440,type:'NotPlanned'}
+    ]},
+    tomorrow:{date:'2026-10-15T00:00:00+03:00',status:'WaitingForSchedule',slots:[]},
+    updatedOn:'2026-10-14T08:00:00Z'
+  }};
+}
+
+test('DTEK outage recovers a complete same-day YASNO plan and then returns to DTEK',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const e=env(fixture());let calls=0;
+  e.SCHEDULE_BROWSER={quickAction:async()=>new Response('',{status:429})};
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    calls++;assert.equal(String(url),'https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/25/dsos/902/planned-outages');
+    assert.equal(options.redirect,'manual');return Response.json(fallbackPlan());
+  });
+  await handler.scheduled({},e);
+  const saved=await(await read(e,'/v1/schedule')).json();
+  assert.equal(saved.state,'FRESH');assert.equal(saved.days[0].source,'YASNO');
+  assert.deepEqual(saved.slots.map(s=>[s.start_utc,s.end_utc]),[['2026-10-14T02:30:00.000Z','2026-10-14T04:30:00.000Z']]);
+  assert.equal((await loadTimeline(e,'2026-10-14','',now)).planned_outage_minutes,120);
+  assert.equal((await e.DB.prepare('SELECT source FROM provider_checks ORDER BY checked_at DESC LIMIT 1').first()).source,'YASNO');
+  await read(e,'/v1/schedule');await handler.scheduled({},e);assert.equal(calls,1);
+  e.SCHEDULE_BROWSER=browser(fixture());
+  t.mock.timers.setTime(now+21*60000);await handler.scheduled({},e);
+  const restored=await(await read(e,'/v1/schedule')).json();
+  assert.equal(restored.state,'FRESH');assert.equal(restored.days[0].source,'DTEK');
+  assert.equal(calls,1);assert.equal(e.DB.events.size,0);
+});
+
+test('Fallback rejects emergency, incomplete, old and unverified plans without overwriting the saved DTEK plan',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const e=env(fixture());await handler.scheduled({},e);
+  const before=await e.DB.prepare('SELECT * FROM schedule_meta').first();
+  e.SCHEDULE_BROWSER={quickAction:async()=>new Response('',{status:422})};
+  for(const change of [
+    p=>{p['1.1'].today.status='EmergencyShutdowns';p['1.1'].today.slots=[];},
+    p=>{p['1.1'].today.status='WaitingForSchedule';p['1.1'].today.slots=[];},
+    p=>{p['1.1'].today.date='2026-10-13';},
+    p=>{p['1.1'].tomorrow.date='2026-10-16';},
+    p=>{p['1.1'].today.slots.pop();},
+    p=>{p['1.1'].today.slots[1].start=329;},
+    p=>{p['1.1'].updatedOn='2026-10-10T08:00:00Z';},
+    p=>{p['1.1'].updatedOn='2026-10-14T20:00:00Z';},
+    p=>{delete p['1.1'];}
+  ]) {
+    const p=fallbackPlan();change(p);
+    t.mock.method(globalThis,'fetch',async()=>Response.json(p));
+    t.mock.timers.setTime(Date.now()+21*60000);
+    await handler.scheduled({},e);
+    const saved=await(await read(e,'/v1/schedule')).json();
+    assert.equal(saved.state,'STALE');assert.equal(saved.days[0].source,'DTEK');
+    assert.equal((await e.DB.prepare('SELECT revision FROM schedule_meta').first()).revision,before.revision);
+  }
+  e.YASNO_MAPPING_VERIFIED='false';
+  t.mock.method(globalThis,'fetch',()=>{throw new Error('Unverified fallback requested');});
+  await assert.rejects(()=>providerPayload(e));
 });
 test('A changed DTEK plan cancels old pending reminders and keeps both source revisions',async t=>{
   t.mock.timers.enable({apis:['Date'],now});const e=env(fixture());await handler.scheduled({},e);
