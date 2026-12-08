@@ -115,11 +115,13 @@ fun planDayState(data: JSONObject): String {
     val a=runCatching {Instant.parse(w.getString("actual_start")).toEpochMilli()}.getOrNull()
     val b=runCatching {Instant.parse(w.getString("actual_end")).toEpochMilli()}.getOrNull()
     val from=minOf(p.first,a?:p.first);val to=maxOf(p.second,b?:p.second);val length=(to-from).coerceAtLeast(1)
+    val muted = Muted
+    val outage = PowerOff
     Canvas(Modifier.fillMaxWidth().height(24.dp).semantics {contentDescription="Графік і підтверджений факт"}) {
         val h=5.dp.toPx()
-        drawLine(Muted,Offset((p.first-from).toFloat()/length*size.width,h),Offset((p.second-from).toFloat()/length*size.width,h),h,cap=androidx.compose.ui.graphics.StrokeCap.Round)
-        if(a!=null&&b!=null)drawLine(Amber,Offset((a-from).toFloat()/length*size.width,3*h),Offset((b-from).toFloat()/length*size.width,3*h),h,cap=androidx.compose.ui.graphics.StrokeCap.Round)
-        else drawLine(Muted.copy(alpha=.2f),Offset(0f,3*h),Offset(size.width,3*h),h)
+        drawLine(muted,Offset((p.first-from).toFloat()/length*size.width,h),Offset((p.second-from).toFloat()/length*size.width,h),h,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+        if(a!=null&&b!=null)drawLine(outage,Offset((a-from).toFloat()/length*size.width,3*h),Offset((b-from).toFloat()/length*size.width,3*h),h,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+        else drawLine(muted.copy(alpha=.2f),Offset(0f,3*h),Offset(size.width,3*h),h)
     }
 }
 @Composable private fun EpisodeSummary(e: JSONObject) {

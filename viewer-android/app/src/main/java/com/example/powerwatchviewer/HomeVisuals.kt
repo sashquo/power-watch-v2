@@ -36,7 +36,7 @@ fun dayNumbers(data: JSONObject): DayNumbers {
 }
 @Composable fun SyncStrip(s: ViewerState,onRetry: ()->Unit) {
     var details by remember {mutableStateOf(false)}
-    Surface(Modifier.fillMaxWidth(),color=Color(0xFF1A2533),shape=RoundedCornerShape(14.dp)) {
+    Surface(Modifier.fillMaxWidth(),color=ChartSurface,shape=RoundedCornerShape(14.dp)) {
         Column(Modifier.padding(start=12.dp,end=4.dp,top=3.dp,bottom=3.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                 Icon(Icons.Default.CloudOff,null,tint=Muted,modifier=Modifier.size(19.dp))
@@ -63,15 +63,17 @@ fun dayNumbers(data: JSONObject): DayNumbers {
             if(dayStatus!="NoOutages")Text(scheduleLabel(dayStatus),color=Muted,style=MaterialTheme.typography.bodySmall)
         } else {
             val start=next.start?:next.at;val end=next.end?:next.at
+            val accent = Blue
+            val outage = PowerOff
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 WindowPoint("Відключення",start,Icons.Default.PowerOff,Amber)
                 WindowPoint("Повернення",end,Icons.Default.Bolt,Blue,Instant.ofEpochMilli(start).atZone(Kyiv).toLocalDate()!=Instant.ofEpochMilli(end).atZone(Kyiv).toLocalDate())
             }
             Canvas(Modifier.fillMaxWidth().height(15.dp)) {
                 val y=size.height/2;val x=5.dp.toPx();val right=size.width-x
-                drawLine(Blue.copy(alpha=.2f),Offset(x,y),Offset(right,y),3.dp.toPx())
-                if(now in start until end)drawLine(Amber,Offset(x,y),Offset(x+(right-x)*(now-start).toFloat()/(end-start),y),3.dp.toPx())
-                drawCircle(Amber,4.dp.toPx(),Offset(x,y));drawCircle(Blue,4.dp.toPx(),Offset(right,y))
+                drawLine(accent.copy(alpha=.2f),Offset(x,y),Offset(right,y),3.dp.toPx())
+                if(now in start until end)drawLine(outage,Offset(x,y),Offset(x+(right-x)*(now-start).toFloat()/(end-start),y),3.dp.toPx())
+                drawCircle(outage,4.dp.toPx(),Offset(x,y));drawCircle(accent,4.dp.toPx(),Offset(right,y))
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 Text("${if(next.restoring)"До повернення" else "Почнеться через"} ${countdown(next.at,now)}",style=MaterialTheme.typography.labelLarge,color=Blue,modifier=Modifier.weight(1f))
@@ -90,6 +92,10 @@ fun dayNumbers(data: JSONObject): DayNumbers {
 }
 @Composable fun DayBalance(data: JSONObject) {
     val n=dayNumbers(data);val total=((n.on?:0.0)+(n.off?:0.0)+n.unknown).coerceAtLeast(1.0)
+    val unknown = NoData
+    val online = PowerOn
+    val outage = PowerOff
+    val muted = Muted
     Panel {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
             Text("Баланс дня",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
@@ -97,8 +103,8 @@ fun dayNumbers(data: JSONObject): DayNumbers {
         }
         Canvas(Modifier.fillMaxWidth().height(10.dp)) {
             val on=((n.on?:0.0)/total*size.width).toFloat();val off=((n.off?:0.0)/total*size.width).toFloat()
-            drawRect(NoData);drawRect(PowerOn,Offset.Zero,Size(on,size.height));drawRect(Amber,Offset(on,0f),Size(off,size.height))
-            var x=on+off;while(x<size.width){drawLine(Muted.copy(alpha=.4f),Offset(x,size.height),Offset((x+6.dp.toPx()).coerceAtMost(size.width),0f),1.dp.toPx());x+=8.dp.toPx()}
+            drawRect(unknown);drawRect(online,Offset.Zero,Size(on,size.height));drawRect(outage,Offset(on,0f),Size(off,size.height))
+            var x=on+off;while(x<size.width){drawLine(muted.copy(alpha=.4f),Offset(x,size.height),Offset((x+6.dp.toPx()).coerceAtMost(size.width),0f),1.dp.toPx());x+=8.dp.toPx()}
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             NumberTile("Зі світлом",n.on,Icons.Default.Bolt,Blue,Modifier.weight(1f))

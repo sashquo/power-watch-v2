@@ -56,7 +56,7 @@ class RedesignTest {
         compose.onNodeWithText("Офлайн · збережені дані").performScrollTo().performClick();compose.onNodeWithText("Не оновилось. Перевір інтернет.").assertExists()
     }
     @Test fun nextWindowIsTwoTimePointsWithDuration() {
-        show(fixture(false));compose.onNodeWithText("Світла немає").assertExists();compose.onNodeWithContentDescription("Обрати день").assertExists()
+        show(fixture(false));compose.onNodeWithText("Світла немає").assertExists();compose.onNodeWithText("Графік відключень").assertExists()
         compose.onNodeWithText("Дадуть · Сьогодні").assertDoesNotExist();capture("dashboard-051-test.png")
     }
     @Test fun nightViewAndExactIntervalsShowMidnightWindowWithoutGuessing() {

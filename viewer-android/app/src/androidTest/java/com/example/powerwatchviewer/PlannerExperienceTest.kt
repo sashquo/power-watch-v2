@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -68,13 +70,17 @@ class PlannerExperienceTest {
 
     private fun show(width: Int = 393, font: Float = 1f) {
         val s = fixture()
+        render(s, width, font)
+    }
+
+    private fun render(s: ViewerState, width: Int, font: Float, instance: () -> Int = { 0 }) {
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, font)) {
                 PowerTheme {
                     Column(Modifier.requiredWidth(width.dp).fillMaxHeight()) {
-                        Text("TEST · 1.0.0 · ДЕМО", Modifier.fillMaxWidth().background(Color(0xFF29354A)), color = Color.White)
-                        Box(Modifier.weight(1f)) { ViewerScreen(s, null) }
+                        Text("TEST · ${BuildConfig.VERSION_NAME} · ДЕМО", Modifier.fillMaxWidth().background(Color(0xFF29354A)), color = Color.White)
+                        Box(Modifier.weight(1f)) { key(instance()) { ViewerScreen(s, null) } }
                     }
                 }
             }
@@ -84,10 +90,11 @@ class PlannerExperienceTest {
     @Test fun oneHomeOpensTheUnifiedHistoryAndReturns() {
         show()
         compose.onNodeWithText("Світло є").assertIsDisplayed()
-        compose.onNodeWithText("До відключення").assertIsDisplayed()
+        compose.onNodeWithText("TEST · Локація").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Оновити").assertDoesNotExist()
         compose.onNodeWithText("Зміни").assertDoesNotExist()
         compose.onNodeWithText("Аналітика").assertDoesNotExist()
-        capture("100-home-393.png")
+        capture("110-home-dark.png")
         compose.onNodeWithContentDescription("Історія", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Статистика").assertExists()
         compose.onNodeWithText("Зміни графіка").performClick()
@@ -97,21 +104,22 @@ class PlannerExperienceTest {
         compose.onNodeWithText("Світло є").assertIsDisplayed()
     }
 
-    @Test fun tomorrowSelectionRemovesCurrentSensorHeroAndKeepsPlanDetails() {
+    @Test fun oneScheduleShowsBothDaysAboveTheComparison() {
         show()
-        compose.onNodeWithText("Завтра", useUnmergedTree = true).performClick()
-        compose.onNodeWithText("До відключення").assertDoesNotExist()
-        compose.onNodeWithText("За графіком").assertExists()
-        compose.onNodeWithText("План і факт").performClick()
+        compose.onNodeWithText("Найближчі години").assertDoesNotExist()
+        val today = compose.onNodeWithText("Сьогодні").fetchSemanticsNode().boundsInRoot
+        val tomorrow = compose.onNodeWithText("Завтра").fetchSemanticsNode().boundsInRoot
+        val comparison = compose.onNodeWithText("План і факт").fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(today.top < tomorrow.top && tomorrow.top < comparison.top)
+        compose.onNodeWithText("План і факт").performScrollTo().performClick()
         compose.onNodeWithText("Дані та журнал").assertExists()
     }
 
-    @Test fun measuredDayAndSourcesRemainAccessibleFromHome() {
+    @Test fun measuredDayRemainsAccessibleFromTheComparison() {
         show()
-        compose.onNodeWithContentDescription("Джерела та актуальність").performClick()
-        compose.onNodeWithText("Sensor · фактичний стан").assertIsDisplayed()
-        compose.onNodeWithText("Зрозуміло").performClick()
-        compose.onNodeWithContentDescription("Факт за день").performScrollTo().performClick()
+        compose.onNodeWithText("Дані сенсора ·", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Графік перевірено ·", substring = true).assertExists()
+        compose.onNodeWithText("План і факт").performScrollTo().performClick()
         compose.onNodeWithText("Перебіг дня").performClick()
         compose.onNode(hasContentDescription("Факт: Світло є", substring = true)).assertExists()
         capture("100-measured-day.png")
@@ -120,12 +128,34 @@ class PlannerExperienceTest {
     @Test fun narrowLargeFontKeepsPrimaryActionsReachable() {
         show(320, 1.5f)
         compose.onNodeWithContentDescription("Налаштування").assertIsDisplayed()
-        compose.onNodeWithText("До відключення").assertIsDisplayed()
+        compose.onNodeWithText("Дані сенсора ·", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Завтра").performScrollTo().assertIsDisplayed()
-        capture("100-home-320-large.png")
-        compose.onNodeWithText("Історія та статистика").performScrollTo().performClick()
+        capture("110-home-320-large.png")
+        compose.onNodeWithContentDescription("Історія").performClick()
         compose.onNodeWithText("Статистика").assertExists()
         capture("100-history-320-large.png")
+    }
+
+    @Test fun lightThemeRecolorsTheScreenAndPersistsAcrossRemount() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("viewer-appearance", 0)
+        val original = prefs.getBoolean("dark", true)
+        val instance = mutableIntStateOf(0)
+        prefs.edit().putBoolean("dark", true).commit()
+        try {
+            render(fixture(), 393, 1f) { instance.intValue }
+            val dark = compose.onRoot().captureToImage().asAndroidBitmap().getPixel(8, 150)
+            compose.onNodeWithContentDescription("Світла тема").performClick()
+            val light = compose.onRoot().captureToImage().asAndroidBitmap().getPixel(8, 150)
+            org.junit.Assert.assertTrue(android.graphics.Color.luminance(light) > android.graphics.Color.luminance(dark))
+            compose.runOnIdle { instance.intValue++ }
+            compose.onNodeWithContentDescription("Темна тема").assertIsDisplayed()
+            capture("110-home-light.png")
+            compose.onNodeWithContentDescription("Темна тема").performClick()
+            compose.onNodeWithContentDescription("Світла тема").assertIsDisplayed()
+        } finally {
+            prefs.edit().putBoolean("dark", original).commit()
+        }
     }
 
     private fun capture(name: String) {

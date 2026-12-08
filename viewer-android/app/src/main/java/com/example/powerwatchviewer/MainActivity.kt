@@ -3,6 +3,7 @@ package com.example.powerwatchviewer
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModelProvider
@@ -28,10 +29,11 @@ class MainActivity: ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         model=ViewModelProvider(this)[ViewerModel::class.java]
         readNavigation(intent)
         if(savedInstanceState==null&&(intent.hasExtra("screen")||intent.hasExtra("change_id")))navigationRequest.longValue=1
-        setContent { val state by model.state.collectAsStateWithLifecycle();PowerTheme { ViewerScreen(state,model,tab.value,navigationRequest.longValue,navigationDate.value,navigationChange.value) } }
+        setContent { val state by model.state.collectAsStateWithLifecycle();ViewerScreen(state,model,tab.value,navigationRequest.longValue,navigationDate.value,navigationChange.value) }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { while(true) { model.refresh();delay(60_000) } } }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent);setIntent(intent);readNavigation(intent);navigationRequest.longValue++;model.refresh() }

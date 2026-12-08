@@ -119,7 +119,7 @@ import kotlin.math.abs
     val outline=when {p.planned->Modifier.dashedOutline(Hairline);ongoing->Modifier.border(1.dp,color.copy(alpha=.32f),shape);else->Modifier}
     BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).background(surface).then(outline).clickable(onClick=onClick).semantics {contentDescription="${if(p.planned)"Графік" else "Факт"}: ${powerLabel(p.state)}, $from–$to"}) {
         val stack=maxWidth.value/LocalDensity.current.fontScale<290
-        val duration=(if(ongoing)"триває · ≥" else "")+minutes((p.end-p.start)/60000.0)
+        val duration=(if(ongoing)"триває · " else "")+minutes((p.end-p.start)/60000.0)
         Row(Modifier.fillMaxWidth().heightIn(min=54.dp).padding(horizontal=14.dp,vertical=11.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             EnergyChip(p.state,p.planned)
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
@@ -146,7 +146,7 @@ import kotlin.math.abs
         val amounts=days.mapNotNull(::measuredDuration)
         val total=if(amounts.isEmpty())null else totals?.nullableNumber("actual_outage_minutes")?:amounts.sum()
         val incomplete=total!=null&&days.any {!measurementComplete(it,reference)}
-        Text((if(incomplete)"≥" else "")+minutes(total),style=MaterialTheme.typography.displaySmall.copy(fontSize=44.sp,lineHeight=48.sp),fontWeight=FontWeight.ExtraBold,color=PowerOff)
+        Text((if(incomplete)"Щонайменше " else "")+minutes(total),style=MaterialTheme.typography.displaySmall.copy(fontSize=44.sp,lineHeight=48.sp),fontWeight=FontWeight.ExtraBold,color=PowerOff)
         val trend=periodTrend(s.analytics,s.previousAnalytics,reference)
         if(trend!=null) {
             Text("${signedMinutes(trend.delta)} / день",style=MaterialTheme.typography.bodySmall,color=if(trend.delta>0)PowerOff else if(trend.delta<0)PowerOn else Muted)
@@ -181,6 +181,6 @@ import kotlin.math.abs
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         Text(label,Modifier.width(40.dp*font),color=Muted,style=MaterialTheme.typography.labelSmall,maxLines=1)
         Box(Modifier.weight(1f)){DurationTrack(value,scale,planned)}
-        Text((if(minimum)"≥" else "")+durationClock(value),Modifier.width(48.dp*font),color=if(value==null||planned)Muted else PowerOff,style=MaterialTheme.typography.labelMedium,textAlign=androidx.compose.ui.text.style.TextAlign.End,maxLines=1)
+        Text(durationClock(value),Modifier.width(48.dp*font),color=if(value==null||planned)Muted else PowerOff,style=MaterialTheme.typography.labelMedium,textAlign=androidx.compose.ui.text.style.TextAlign.End,maxLines=1)
     }
 }

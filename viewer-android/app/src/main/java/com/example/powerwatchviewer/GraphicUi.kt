@@ -34,17 +34,20 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 
-val PlanRed=PowerOff
+
 
 @Composable fun DurationTrack(value: Double?,scale: Double,planned: Boolean) {
+    val track = ChartSurface
+    val missing = NoData
+    val outage = PowerOff
     Canvas(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp))) {
-        drawRect(Color(0xFF1E2430))
+        drawRect(track)
         val fraction=durationFraction(value,scale)
-        if(fraction==null)drawRect(NoData.copy(alpha=.26f))
+        if(fraction==null)drawRect(missing.copy(alpha=.26f))
         else if(fraction>0) {
             val width=size.width*fraction
-            if(planned)paintHatch(PowerOff,0f,0f,width,size.height)
-            else drawRoundRect(PowerOff,size=Size(width,size.height),cornerRadius=androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()))
+            if(planned)paintHatch(outage,0f,0f,width,size.height)
+            else drawRoundRect(outage,size=Size(width,size.height),cornerRadius=androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()))
         }
     }
 }
@@ -55,6 +58,9 @@ val PlanRed=PowerOff
 }
 @Composable fun PairedWeekBars(days: List<JSONObject>,onDay: (String)->Unit) {
     val scale=dailyScale(days);val font=LocalDensity.current.fontScale
+    val outage = PowerOff
+    val missing = NoData
+    val grid = Hairline
     val scroll=rememberScrollState()
     LaunchedEffect(days.lastOrNull()?.optString("date_local"),scroll.maxValue,font) {
         if(scroll.maxValue!=Int.MAX_VALUE)scroll.scrollTo(scroll.maxValue)
@@ -70,19 +76,19 @@ val PlanRed=PowerOff
                     days.forEach {d->
                         val actual=measuredDuration(d);val plan=d.nullableNumber("planned_outage_minutes")
                         val incomplete=actual!=null&&!measurementComplete(d)
-                        Column(Modifier.width(cell).clip(RoundedCornerShape(6.dp)).clickable {onDay(d.getString("date_local"))}.semantics {contentDescription="${dayLabel(d.optString("date_local"))}: факт ${minutes(actual)}, графік ${minutes(plan)}"},horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                            Text((if(incomplete)"≥" else "")+durationClock(actual),color=if(actual==null)Muted else PowerOff,style=MaterialTheme.typography.labelSmall,maxLines=1)
+                        Column(Modifier.width(cell).clip(RoundedCornerShape(6.dp)).clickable {onDay(d.getString("date_local"))}.semantics {contentDescription="${dayLabel(d.optString("date_local"))}: факт ${minutes(actual)}, графік ${minutes(plan)}${if (incomplete) ", неповні вимірювання" else ""}"},horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Text(durationClock(actual),color=if(actual==null)Muted else PowerOff,style=MaterialTheme.typography.labelSmall,maxLines=1)
                             Text(durationClock(plan),color=Muted,style=MaterialTheme.typography.labelSmall,maxLines=1)
-                            Canvas(Modifier.fillMaxWidth().height(86.dp)) {
-                                for(i in 0..4){val y=size.height*i/4;drawLine(Muted.copy(alpha=.08f),Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
+                            Canvas(Modifier.fillMaxWidth().height(72.dp)) {
+                                for(i in 0..4){val y=size.height*i/4;drawLine(grid.copy(alpha=.5f),Offset(0f,y),Offset(size.width,y),1.dp.toPx())}
                                 val gap=3.dp.toPx();val w=12.dp.toPx();val left=(size.width-2*w-gap)/2
                                 listOf(actual,plan).forEachIndexed {i,value->val x=left+i*(w+gap);val f=durationFraction(value,scale)
-                                    if(f==null)drawLine(NoData.copy(alpha=.6f),Offset(x,size.height-4.dp.toPx()),Offset(x+w,size.height-4.dp.toPx()),2.dp.toPx())
-                                    else if(f==0f)drawLine(if(i==0)PowerOff else Muted,Offset(x,size.height),Offset(x+w,size.height),1.dp.toPx())
+                                    if(f==null)drawLine(missing.copy(alpha=.6f),Offset(x,size.height-4.dp.toPx()),Offset(x+w,size.height-4.dp.toPx()),2.dp.toPx())
+                                    else if(f==0f)drawLine(if(i==0)outage else grid,Offset(x,size.height-1.dp.toPx()),Offset(x+w,size.height-1.dp.toPx()),1.dp.toPx())
                                     else {
                                         val y=size.height*(1-f);val h=size.height*f
                                         val path=androidx.compose.ui.graphics.Path().apply {addRoundRect(androidx.compose.ui.geometry.RoundRect(x,y,x+w,size.height,androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())))}
-                                        clipPath(path) {if(i==0)drawRect(PowerOff,Offset(x,y),Size(w,h)) else paintHatch(PowerOff,x,y,w,h)}
+                                        clipPath(path) {if(i==0)drawRect(outage,Offset(x,y),Size(w,h)) else paintHatch(outage,x,y,w,h)}
                                     }
                                 }
                             }
@@ -99,25 +105,28 @@ fun graphicDay(day: JSONObject): JSONObject {
     val date=LocalDate.parse(day.getString("date_local"))
     return JSONObject(day.toString()).put("start",day.optString("start").takeIf {timestamp(it)!=null}?:date.atStartOfDay(Kyiv).toInstant().toString()).put("end",day.optString("end").takeIf {timestamp(it)!=null}?:date.plusDays(1).atStartOfDay(Kyiv).toInstant().toString())
 }
-@Composable fun TimelineStrip(label: String,intervals: List<ChartInterval>,from: Long,to: Long,changed: List<AgendaPeriod> = emptyList()) {
+@Composable fun TimelineStrip(label: String,intervals: List<ChartInterval>,from: Long,to: Long,changed: List<AgendaPeriod> = emptyList(),height: androidx.compose.ui.unit.Dp = 30.dp) {
     val date=Instant.ofEpochMilli(from).atZone(Kyiv).toLocalDate().toString()
+    val colors = powerColors()
+    val track = ChartSurface
+    val marker = MaterialTheme.colorScheme.onSurface
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         Text(label,Modifier.width(44.dp*LocalDensity.current.fontScale),style=MaterialTheme.typography.labelSmall,color=Muted,maxLines=1)
-        Canvas(Modifier.weight(1f).height(30.dp).semantics {contentDescription="$label: "+intervals.filter {it.end>from&&it.start<to}.joinToString {"${powerLabel(it.state)} ${intervalClock(Instant.ofEpochMilli(maxOf(it.start,from)).toString(),date)}–${intervalClock(Instant.ofEpochMilli(minOf(it.end,to)).toString(),date)}"}}) {
-            drawRect(NoData.copy(alpha=.14f))
+        Canvas(Modifier.weight(1f).height(height).clip(RoundedCornerShape(3.dp)).semantics {contentDescription="$label: "+intervals.filter {it.end>from&&it.start<to}.joinToString {"${powerLabel(it.state)} ${intervalClock(Instant.ofEpochMilli(maxOf(it.start,from)).toString(),date)}–${intervalClock(Instant.ofEpochMilli(minOf(it.end,to)).toString(),date)}"}}) {
+            drawRect(track)
             intervals.forEach {p->
                 val a=maxOf(p.start,from);val b=minOf(p.end,to)
                 if(b>a){val left=chartFraction(a,from,to)*size.width;val width=(chartFraction(b,from,to)*size.width-left)
-                    if(label!="Факт")paintHatch(powerColor(p.state),left,0f,width,size.height)
-                    else drawRect(powerColor(p.state).copy(alpha=if(p.state=="UNKNOWN").28f else .95f),Offset(left,0f),Size(width,size.height))
+                    if(label!="Факт")paintHatch(colors.getOrElse(p.state) { colors.getValue("UNKNOWN") },left,0f,width,size.height)
+                    else drawRect(colors.getOrElse(p.state) { colors.getValue("UNKNOWN") }.copy(alpha=if(p.state=="UNKNOWN").28f else .95f),Offset(left,0f),Size(width,size.height))
                 }
             }
             changed.forEach {p->
                 val x=chartFraction(p.start,from,to)*size.width
                 val width=chartFraction(p.end,from,to)*size.width-x
                 if(width>0f)clipRect(x,0f,x+width,size.height) {
-                    drawRect(Color.White.copy(alpha=.08f),Offset(x,0f),Size(width,size.height))
-                    drawRect(Color.White.copy(alpha=.68f),Offset(x,0f),Size(width,size.height),style=Stroke(1.dp.toPx()))
+                    drawRect(marker.copy(alpha=.08f),Offset(x,0f),Size(width,size.height))
+                    drawRect(marker.copy(alpha=.68f),Offset(x,0f),Size(width,size.height),style=Stroke(1.dp.toPx()))
                 }
             }
         }
@@ -156,12 +165,15 @@ fun graphicDay(day: JSONObject): JSONObject {
         Text(if(plan.any {it.state!="UNKNOWN"})"У цьому проміжку немає планових відключень" else "Плану для порівняння немає",style=MaterialTheme.typography.bodySmall,color=Muted)
         return
     }
+    val colors = powerColors()
+    val track = Hairline
+    val unknown = NoData
     Canvas(Modifier.fillMaxWidth().height(25.dp).clip(RoundedCornerShape(6.dp)).semantics {contentDescription="Факт у вікнах планових відключень"}) {
-        drawRect(Hairline.copy(alpha=.55f))
+        drawRect(track.copy(alpha=.55f))
         segments.forEach {p->
             val x=chartFraction(p.start,from,to)*size.width
             val width=chartFraction(p.end,from,to)*size.width-x
-            val color=if(p.state=="UNKNOWN")NoData.copy(alpha=.58f) else powerColor(p.state)
+            val color=if(p.state=="UNKNOWN")unknown.copy(alpha=.58f) else colors.getOrElse(p.state) { colors.getValue("UNKNOWN") }
             drawRect(color,Offset(x,0f),Size(width,size.height))
         }
     }
@@ -287,7 +299,7 @@ fun graphicDay(day: JSONObject): JSONObject {
     ModalBottomSheet(onDismissRequest=onClose,containerColor=SurfaceColor,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(22.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(if(planned)"За графіком · ${if(state=="UNKNOWN")"без даних" else powerLabel(state).lowercase()}" else if(future)"Ще попереду" else if(state=="UNKNOWN")"Немає спостережень" else powerLabel(state),Modifier.weight(1f),style=MaterialTheme.typography.titleLarge);IconButton(onClick={exact=!exact}){Icon(Icons.Default.Info,"Точний час і джерела",tint=Muted)}}
         Text(dayLabel(day.getString("date_local")),style=MaterialTheme.typography.labelMedium,color=Muted)
-        Text(if(future)"—" else (if(item.optBoolean("ongoing"))"≥" else "")+minutes((b-a)/60000.0),style=MaterialTheme.typography.displaySmall,color=powerColor(state))
+        Text(if(future)"—" else minutes((b-a)/60000.0),style=MaterialTheme.typography.displaySmall,color=powerColor(state))
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(intervalClock(start,day.getString("date_local")),style=MaterialTheme.typography.titleLarge);Text(if(item.optBoolean("ongoing"))"зараз" else intervalClock(end,day.getString("date_local")),style=MaterialTheme.typography.titleLarge)}
         TimelineStrip("Факт",graphic.actual,from,to)
         TimelineStrip("Графік",graphic.plan,from,to)

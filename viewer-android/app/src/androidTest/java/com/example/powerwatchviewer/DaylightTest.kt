@@ -47,7 +47,7 @@ class DaylightTest {
     }
     @Test fun scheduleRendersBeforeTheSensorTimelineArrives() {
         show(scenario(late=false).copy(timeline=null))
-        compose.onAllNodesWithText("За графіком").onFirst().assertExists()
+        compose.onNodeWithText("Графік перевірено ·",substring=true).assertExists()
         compose.onAllNodes(hasContentDescription("План:", substring=true)).onFirst().assertExists()
     }
 
@@ -60,10 +60,10 @@ class DaylightTest {
     @Test fun overdueMainShowsPastCurrentAndProgressWithoutDecorativeHeadings() {
         show(scenario());compose.onNodeWithText("−1 хв").assertIsDisplayed();compose.onNodeWithText("Мали увімкнути",substring=true).assertExists()
         compose.onNodeWithContentDescription("Плановий час минув: затримка").assertExists()
-        compose.onNodeWithText("TEST private location").assertExists();compose.onNodeWithText("Твій день").assertDoesNotExist();compose.onNodeWithText("Найближча ніч").assertDoesNotExist()
-        compose.onNodeWithText("–зараз",substring=true).assertDoesNotExist();compose.onAllNodesWithText("≥",substring=true).onFirst().assertExists()
+        compose.onNodeWithText("TEST private location").assertDoesNotExist();compose.onNodeWithText("Твій день").assertDoesNotExist();compose.onNodeWithText("Найближча ніч").assertDoesNotExist()
+        compose.onNodeWithText("–зараз",substring=true).assertDoesNotExist();compose.onNodeWithText("≥",substring=true).assertDoesNotExist()
         capture("090-regression-main-late-393-test.png")
-        compose.onNodeWithContentDescription("Факт за день").performScrollTo().performClick()
+        compose.onNodeWithText("План і факт").performScrollTo().performClick()
         compose.onNodeWithText("Перебіг дня").performClick()
         compose.onNodeWithText("–зараз",substring=true).assertExists();compose.onNode(hasContentDescription("Факт: Світло є",substring=true)).assertExists()
         compose.onNode(hasContentDescription("Факт: Світла немає",substring=true)).performScrollTo().performClick()
@@ -101,7 +101,7 @@ class DaylightTest {
         automation.executeShellCommand("wm size 840x2300").close();android.os.SystemClock.sleep(500)
         try {
             show(scenario(false),width=320,font=1.5f);compose.onAllNodesWithText("15 хв").onFirst().assertIsDisplayed();capture("090-regression-main-320-large-test.png")
-            compose.onNodeWithContentDescription("Факт за день").performScrollTo().performClick()
+            compose.onNodeWithText("План і факт").performScrollTo().performClick()
             compose.onNodeWithText("Перебіг дня").performClick()
             compose.onNode(hasContentDescription("Факт: Світла немає",substring=true)).performScrollTo().performClick();compose.onNodeWithText("Зрозуміло").performScrollTo().assertIsDisplayed();capture("090-regression-details-320-large-test.png")
             compose.onNodeWithText("Зрозуміло").performClick()

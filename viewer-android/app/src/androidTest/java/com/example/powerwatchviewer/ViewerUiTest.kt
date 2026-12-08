@@ -75,7 +75,8 @@ class ViewerUiTest {
     @Test fun lostTelemetryShowsUnknownAndUnavailablePlan() {
         compose.setContent { PowerTheme { ViewerScreen(ViewerState(connected=true),null) } }
         compose.onNodeWithText("Поки невідомо").assertIsDisplayed()
-        compose.onNodeWithText("Чекаємо свіжі дані Sensor").assertExists()
+        compose.onNodeWithText("Дані сенсора · —").assertExists()
+        compose.onAllNodesWithText("Графіка поки немає").assertCountEquals(2)
     }
     @Test fun repeatedNotificationToSameScreenChangesCurrentTab() {
         val request=mutableLongStateOf(1L)
@@ -131,7 +132,7 @@ class ViewerUiTest {
     @Test fun redesignedDashboardAndLargeFontKeepMetricsReachable() {
         compose.setContent { val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,1.6f)) { PowerTheme { ViewerScreen(ViewerState(connected=true,location="TEST location"),null) } } }
         compose.onNodeWithText("Поки невідомо").assertExists()
-        compose.onNodeWithText("Чекаємо свіжі дані Sensor").assertExists()
+        compose.onNodeWithText("Дані сенсора · —").assertExists()
         compose.onNodeWithContentDescription("Налаштування").performClick()
         compose.onNodeWithText("Адреса та черга").performScrollTo().performClick()
         compose.onNodeWithText("Змінити адресу").performScrollTo().performClick()
@@ -150,8 +151,8 @@ class ViewerUiTest {
         val s=ViewerState(connected=true,deviceId="TEST",location="TEST location",status=JSONObject().put("devices",org.json.JSONArray().put(device)),timeline=t,schedule=JSONObject().put("state","FRESH").put("fetched_at",now.toString()).put("days",org.json.JSONArray().put(JSONObject().put("date_local",today()).put("status","ScheduleApplies")).put(JSONObject().put("date_local",day.plusDays(1).toString()).put("status","ScheduleApplies"))).put("slots",org.json.JSONArray().put(slot)))
         compose.setContent { PowerTheme { Column(Modifier.fillMaxSize()) { Text("ТЕСТОВІ ДАНІ · UI test",color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF49305E)).padding(4.dp),style=androidx.compose.material3.MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(s,null)} } } }
         compose.onAllNodesWithText("Світло є").onFirst().assertExists()
-        compose.onAllNodesWithText("30 хв").onFirst().assertIsDisplayed();compose.onAllNodesWithText("За графіком").onFirst().assertExists();compose.onNodeWithText("До відключення").assertExists()
-        compose.onNodeWithContentDescription("Факт за день").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("30 хв").onFirst().assertIsDisplayed();compose.onNodeWithText("До відключення за графіком").assertExists()
+        compose.onNodeWithText("План і факт").performScrollTo().assertIsDisplayed()
         capture("dashboard-032-test.png")
         compose.onAllNodesWithText("Світло є").onFirst().performScrollTo()
         capture("dashboard-032-top-test.png")
@@ -161,7 +162,7 @@ class ViewerUiTest {
         for(offset in 6 downTo 0) days.put(JSONObject().put("date_local",LocalDate.now(Kyiv).minusDays(offset.toLong()).toString()).put("actual_outage_minutes",if(offset>1) JSONObject.NULL else 0).put("observed_minutes",if(offset>1) 0 else 60))
         val analytics=JSONObject().put("days",days).put("totals",JSONObject().put("actual_outage_minutes",0).put("unknown_minutes",5000).put("observed_minutes",120).put("outage_count",0))
         compose.setContent { PowerTheme { Column(Modifier.fillMaxSize()) { Text("ТЕСТОВІ ДАНІ · UI test",color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF49305E)).padding(4.dp),style=androidx.compose.material3.MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(ViewerState(connected=true,analytics=analytics),null,"history")} } } }
-        compose.onNodeWithText("≥0 хв").assertExists()
+        compose.onNodeWithText("0 хв").assertExists();compose.onNodeWithText("Неповні вимірювання").assertExists()
         capture("history-032-test.png")
         for(offset in 6 downTo 2)compose.onNodeWithContentDescription(dayLabel(LocalDate.now(Kyiv).minusDays(offset.toLong()).toString())+": факт —, графік —").assertExists()
         compose.onNodeWithContentDescription("Деталі статистики").performClick()

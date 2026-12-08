@@ -34,6 +34,8 @@ import java.time.Instant
         selected=item
     }
     val density=LocalDensity.current;val measurer=rememberTextMeasurer();val style=MaterialTheme.typography.labelSmall.copy(fontWeight=FontWeight.SemiBold)
+    val colors = powerColors()
+    val ink = Ink
     val description=intervals.joinToString("; "){"${intervalClock(Instant.ofEpochMilli(it.start).toString(),day.getString("date_local"))}–${intervalClock(Instant.ofEpochMilli(it.end).toString(),day.getString("date_local"))}: ${if(it.state=="UNKNOWN")"Без даних" else powerLabel(it.state)}"}
     Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
     BoxWithConstraints(Modifier.fillMaxWidth().height(56.dp).semantics {
@@ -44,18 +46,18 @@ import java.time.Instant
         val labels=remember(intervals,width,density.fontScale,now/60000){placeChartLabels(intervals,start,end,width,clock,{measurer.measure(AnnotatedString(it),style).size.width.toFloat()},day.getString("date_local"))}
         val ticks=timelineTicks(start,end,maxWidth.value,density.fontScale)
         Canvas(Modifier.fillMaxSize().pointerInput(intervals,start,end,now/60000){detectTapGestures {pos->val at=start+((end-start)*pos.x/size.width).toLong();intervals.firstOrNull {at>=it.start&&at<it.end}?.let(::select)}}) {
-            intervals.forEach {p->val x=chartFraction(p.start,start,end)*size.width;val right=chartFraction(p.end,start,end)*size.width;drawRect(powerColor(p.state),Offset(x,0f),Size(right-x,size.height))
-                if(p.state=="UNKNOWN"){val pastRight=(chartFraction(now,start,end)*size.width).coerceIn(x,right);var h=x;while(h<pastRight){drawLine(Ink.copy(alpha=.22f),Offset(h,size.height),Offset((h+10.dp.toPx()).coerceAtMost(pastRight),0f),1.dp.toPx());h+=12.dp.toPx()}}
+            intervals.forEach {p->val x=chartFraction(p.start,start,end)*size.width;val right=chartFraction(p.end,start,end)*size.width;drawRect(colors.getOrElse(p.state) { colors.getValue("UNKNOWN") },Offset(x,0f),Size(right-x,size.height))
+                if(p.state=="UNKNOWN"){val pastRight=(chartFraction(now,start,end)*size.width).coerceIn(x,right);var h=x;while(h<pastRight){drawLine(ink.copy(alpha=.22f),Offset(h,size.height),Offset((h+10.dp.toPx()).coerceAtMost(pastRight),0f),1.dp.toPx());h+=12.dp.toPx()}}
             }
             // UTC positions with Kyiv wall-clock labels also cover 23/25-hour days.
-            ticks.forEach {t->val x=chartFraction(t.at,start,end)*size.width;drawLine(Ink.copy(alpha=.2f),Offset(x,0f),Offset(x,size.height),1.dp.toPx())}
+            ticks.forEach {t->val x=chartFraction(t.at,start,end)*size.width;drawLine(ink.copy(alpha=.2f),Offset(x,0f),Offset(x,size.height),1.dp.toPx())}
             val nightEnd=Instant.ofEpochMilli(start).atZone(Kyiv).toLocalDate().atTime(6,0).atZone(Kyiv).toInstant().toEpochMilli()
-            if(nightEnd>start)drawRect(Ink.copy(alpha=.09f),Offset.Zero,Size(chartFraction(nightEnd,start,end)*size.width,size.height))
+            if(nightEnd>start)drawRect(ink.copy(alpha=.09f),Offset.Zero,Size(chartFraction(nightEnd,start,end)*size.width,size.height))
             highlights.forEach {p->runCatching {val x=chartFraction(Instant.parse(p.getString("start_utc")).toEpochMilli(),start,end)*size.width;val r=chartFraction(Instant.parse(p.getString("end_utc")).toEpochMilli(),start,end)*size.width;if(r>x)drawRect(Color.White,Offset(x,2.dp.toPx()),Size(r-x,size.height-4.dp.toPx()),style=androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))}}
             clock?.let {val x=chartFraction(it,start,end)*size.width;drawLine(Color.White,Offset(x,0f),Offset(x,size.height),2.dp.toPx())}
         }
         labels.forEach {label->val p=intervals.firstOrNull {chartFraction(it.start,start,end)*width<=label.x&&chartFraction(it.end,start,end)*width>=label.x+label.width}
-            Text(label.text,style=style,color=if(p?.state=="UNKNOWN")Color.White else Ink,maxLines=1,softWrap=false,modifier=Modifier.offset(x=with(density){label.x.toDp()},y=14.dp))
+            Text(label.text,style=style,color=if(LocalViewerDark.current && p?.state=="UNKNOWN")Color.White else ink,maxLines=1,softWrap=false,modifier=Modifier.offset(x=with(density){label.x.toDp()},y=14.dp))
         }
     }
     val important=intervals.filter {it.state=="POWER_OFF"}.sortedWith(compareBy<ChartInterval> {if(now in it.start until it.end)0 else if(it.start>now)1 else 2}.thenBy {it.start}).take(3).sortedBy {it.start}

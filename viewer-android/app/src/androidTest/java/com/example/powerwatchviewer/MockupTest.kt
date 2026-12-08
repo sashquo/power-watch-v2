@@ -58,16 +58,17 @@ class MockupTest {
         compose.setContent {val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,font)){PowerTheme {Column(Modifier.requiredWidth(width.dp).fillMaxHeight()){Text("TEST · ${BuildConfig.VERSION_NAME} · ДЕМО",Modifier.fillMaxWidth().background(Color(0xFF29354A)),color=Color.White);Box(Modifier.weight(1f)){ViewerScreen(s,null,tab)}}}}}
     }
     @Test fun mainKeepsHistorySeparateFromFutureAndAllSourcesAccessible() {
-        show(fixture());compose.onNodeWithText("TEST · Локація").assertIsDisplayed()
+        show(fixture());compose.onNodeWithText("TEST · Локація").assertDoesNotExist()
         compose.onNodeWithContentDescription("Прогрес до планової зміни").assertExists()
         compose.onNodeWithText("Дані сенсора ·",substring=true).assertIsDisplayed()
-        compose.onNodeWithContentDescription("Факт за день").assertExists()
-        compose.onAllNodesWithText("За графіком").onFirst().assertIsDisplayed();compose.onNodeWithText("–зараз",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("План і факт").assertExists()
+        compose.onNodeWithText("Графік перевірено ·",substring=true).assertIsDisplayed();compose.onNodeWithText("–зараз",substring=true).assertDoesNotExist()
         capture("091-main-393-test.png")
         compose.onNodeWithContentDescription("Історія").performClick();compose.onNodeWithText("7 днів").assertExists()
-        compose.onNodeWithContentDescription("Назад").performClick();compose.onNodeWithContentDescription("Джерела та актуальність").performScrollTo().performClick()
-        compose.onNodeWithText("Черга").assertExists();compose.onAllNodesWithText("TEST",useUnmergedTree=true).onFirst().assertExists()
-        compose.onNodeWithText("Перевірка джерела").assertExists();capture("090-sources-test.png")
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.onNodeWithContentDescription("Налаштування").performClick()
+        compose.onNodeWithText("Sensor і синхронізація").performClick()
+        compose.onNodeWithText("Перевірено").assertExists()
     }
     @Test fun groupedChangesOpenGraphicDetailsAndKeepFullSourceMetadata() {
         show(fixture(),"changes");compose.onNodeWithText("2 оновл.").assertExists();compose.onNodeWithText("Новий графік").assertExists()
@@ -100,16 +101,14 @@ class MockupTest {
     }
     @Test fun pairedAnalyticsRevealsOlderDaysAndDayDetailsWithoutLosingCoverage() {
         show(fixture(),"history");compose.onNodeWithText("0–24 год").assertExists();compose.onNodeWithContentDescription("Вчора: факт",substring=true).assertExists()
-        compose.onNodeWithText("По днях").assertExists();capture("090-analytics-393-test.png")
-        compose.onNodeWithText("Показати більше").performScrollTo().performClick()
-        compose.onAllNodesWithText(dayLabel(LocalDate.now(Kyiv).minusDays(6).toString())).onLast().performScrollTo().assertIsDisplayed()
-        capture("090-analytics-expanded-test.png")
+        compose.onNodeWithText("По днях").assertDoesNotExist();capture("110-history-dark.png")
+        compose.onNodeWithContentDescription(dayLabel(LocalDate.now(Kyiv).minusDays(6).toString())+": факт",substring=true).assertExists()
         compose.onNodeWithContentDescription("Деталі статистики").performClick();compose.onNodeWithText("Час без даних").assertExists()
     }
     @Test fun unavailableSensorKeepsMeasuredPastButDoesNotClaimACurrentInterval() {
         val s=fixture();s.status!!.getJSONArray("devices").getJSONObject(0).put("last_observed_at",Instant.now().plusSeconds(60).toString())
         show(s);compose.onNodeWithText("Поки невідомо").assertExists();compose.onNodeWithText("–зараз",substring=true).assertDoesNotExist()
-        compose.onNodeWithContentDescription("Прогрес до планової зміни").assertDoesNotExist();compose.onNodeWithText("Чекаємо свіжі дані Sensor").assertExists()
+        compose.onNodeWithContentDescription("Прогрес до планової зміни").assertDoesNotExist();compose.onNodeWithText("Дані сенсора ·",substring=true).assertExists()
         capture("090-unknown-393-test.png")
         compose.onNodeWithText("План і факт").performScrollTo().performClick();compose.onNodeWithText("Перебіг дня").assertExists()
     }
@@ -121,10 +120,10 @@ class MockupTest {
             val button=compose.onNodeWithContentDescription("Налаштування").fetchSemanticsNode().boundsInRoot
             val density=InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
             assertTrue(button.width>=48*density-.5);assertTrue(button.height>=48*density-.5)
-            compose.onAllNodesWithText("За графіком").onFirst().assertExists()
-            compose.onNodeWithContentDescription("Джерела та актуальність").assertExists()
+            compose.onNodeWithText("Графік перевірено ·",substring=true).assertExists()
+            compose.onNodeWithText("Дані сенсора ·",substring=true).assertExists()
             capture("091-main-320-large-test.png")
-            compose.onNodeWithContentDescription("Факт за день").performScrollTo().performClick()
+            compose.onNodeWithText("План і факт").performScrollTo().performClick()
             compose.onNodeWithText("Перебіг дня").performClick()
             compose.onAllNodes(hasContentDescription("Факт: Світла немає",substring=true)).onLast().performScrollTo().performClick()
             compose.onNodeWithText("Зрозуміло").performScrollTo().assertIsDisplayed();capture("090-details-320-large-test.png")
