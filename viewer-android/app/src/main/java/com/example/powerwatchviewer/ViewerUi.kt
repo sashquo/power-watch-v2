@@ -16,6 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Info
@@ -91,12 +93,14 @@ import java.time.format.DateTimeFormatter
     BackHandler(tab !in primary){back()}
     LaunchedEffect(tab){if(tab=="changes"){model?.refreshChanges();model?.refreshStability()}}
     LaunchedEffect(initialTab,navigationRequest){if(navigationRequest>0){tab=initialTab;if(initialTab in listOf("today","forecast"))model?.selectDate(navigationDate?:today());navigationChange?.let {model?.loadChange(it)}}}
-    Scaffold(containerColor=Ink,topBar={
+    val glassHome = s.connected && tab == "today"
+    val homePalette = glassPalette()
+    Scaffold(containerColor=if(glassHome)homePalette.background else Ink,topBar={
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start=13.dp,end=13.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically) {
             if(tab !in primary)CompactIconButton(Icons.Default.ArrowBack,"Назад",{back()})
             when {
                 !s.connected->Text("Power Watch",Modifier.weight(1f).padding(start=7.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-                tab=="today"->Text("Power Watch",Modifier.weight(1f).padding(start=7.dp),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+                tab=="today"->Spacer(Modifier.weight(1f))
                 else->Text(when(tab){"changes","history"->"Історія";"forecast"->"Деталі дня";"alerts"->"Сповіщення";"address"->"Адреса та черга";"sensor"->"Sensor";"privacy"->"Приватність";else->"Налаштування"},Modifier.weight(1f).padding(start=if(tab in primary)7.dp else 0.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
             if(s.connected) {
@@ -104,10 +108,12 @@ import java.time.format.DateTimeFormatter
                     CompactIconButton(Icons.Default.CalendarToday,"Обрати день",{open("forecast")})
                     CompactIconButton(Icons.Outlined.Info,"Деталі статистики",{statisticsDetails=true})
                 } else if(tab in primary) {
-                    CompactIconButton(Icons.Default.History,"Історія",{open("history")})
-                    CompactIconButton(if(dark) Icons.Default.LightMode else Icons.Default.DarkMode,
-                        if(dark) "Світла тема" else "Темна тема", onTheme)
-                    CompactIconButton(Icons.Default.Settings,"Налаштування",{open("settings")})
+                    IconButton(onClick={open("settings")}, modifier=Modifier.size(48.dp)) {
+                        Box(Modifier.size(40.dp).background(homePalette.surface, CircleShape)
+                            .border(1.dp, homePalette.edge, CircleShape), contentAlignment=Alignment.Center) {
+                            Icon(Icons.Default.Settings,"Налаштування",tint=homePalette.text,modifier=Modifier.size(22.dp))
+                        }
+                    }
                 }
             }
         }
@@ -117,7 +123,7 @@ import java.time.format.DateTimeFormatter
             PullToRefreshBox(isRefreshing=s.loading,onRefresh={
                 model?.refresh()
                 if(tab=="changes") { model?.refreshChanges();model?.refreshStability() }
-            },modifier=Modifier.fillMaxSize().padding(insets)) {
+            },modifier=Modifier.fillMaxSize().padding(insets).then(if(glassHome)Modifier.glassBackdrop() else Modifier)) {
             Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 if(s.loading&&s.status==null)LinearProgressIndicator(Modifier.fillMaxWidth(),color=Blue)
                 if(s.connected&&(s.offline||s.error!=null))SyncStrip(s){model?.refresh()}
@@ -136,7 +142,7 @@ import java.time.format.DateTimeFormatter
                         "changes"->ChangesPage(s,model)
                         "history"->PlannerHistory(s,model){date->model?.selectDate(date);open("forecast")}
                         "forecast"->ForecastPage(s,model)
-                        "settings"->CockpitSettings(s){open(it)}
+                        "settings"->CockpitSettings(s,dark,onTheme){open(it)}
                         "alerts"->AlertsPage(s,model)
                         "address"->LocationSettings(s,model)
                         "sensor"->SensorDetails(s,model)

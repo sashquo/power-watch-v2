@@ -33,8 +33,13 @@ import java.time.LocalDate
         Icon(icon,null,tint=Blue);Column(Modifier.weight(1f)){Text(title,style=MaterialTheme.typography.titleSmall);Text(subtitle,style=MaterialTheme.typography.bodySmall,color=Muted)};Icon(Icons.Default.ChevronRight,title,tint=Muted)
     }
 }
-@Composable fun CockpitSettings(s: ViewerState,onOpen: (String)->Unit) {
+@Composable fun CockpitSettings(s: ViewerState,dark: Boolean,onTheme: ()->Unit,onOpen: (String)->Unit) {
     Panel {
+        SettingsRow(if(dark)Icons.Default.LightMode else Icons.Default.DarkMode,
+            if(dark)"Світла тема" else "Темна тема", "Оформлення Viewer", onTheme)
+        HorizontalDivider(color=Hairline)
+        SettingsRow(Icons.Default.History,"Історія","Статистика й зміни графіка"){onOpen("history")}
+        HorizontalDivider(color=Hairline)
         SettingsRow(Icons.Default.Notifications,"Сповіщення",s.pushStatus){onOpen("alerts")}
         HorizontalDivider(color=Muted.copy(alpha=.12f))
         SettingsRow(Icons.Default.LocationOn,"Адреса та черга","${s.location} · ${s.group}"){onOpen("address")}
