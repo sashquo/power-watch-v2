@@ -30,7 +30,7 @@ class PlannerExperienceTest {
     @get:Rule val compose = createComposeRule()
     @get:Rule val permission = GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)
 
-    private fun fixture(): ViewerState {
+    private fun fixture(off: Boolean = false): ViewerState {
         val now = System.currentTimeMillis()
         val date = LocalDate.now(Kyiv)
         val start = date.atStartOfDay(Kyiv).toInstant().toEpochMilli()
@@ -38,8 +38,9 @@ class PlannerExperienceTest {
         fun iso(at: Long) = Instant.ofEpochMilli(at).toString()
         fun segment(a: Long, b: Long, state: String) = JSONObject().put("start", iso(a)).put("end", iso(b)).put("state", state)
         val slots = JSONArray()
-        var cursor = now + 30 * 60000
-        val finish = now + 150 * 60000
+        var cursor = if (off) maxOf(start, now - 100 * 60000) else now + 30 * 60000
+        val finish = now + (if (off) 132 else 150) * 60000
+        val transition = if (off) maxOf(start, now - 65 * 60000) else start
         while (cursor < finish) {
             val day = Instant.ofEpochMilli(cursor).atZone(Kyiv).toLocalDate()
             val boundary = minOf(finish, day.plusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli())
@@ -54,13 +55,18 @@ class PlannerExperienceTest {
                 if (slots.objects().any { it.optString("date_local") == selected }) "ScheduleApplies" else "NoOutages"))
         }
         val observed = now - 1000
-        val device = JSONObject().put("device_id", "TEST").put("effective_state", "POWER_ON")
-            .put("last_known_state", "POWER_ON").put("last_observed_at", iso(observed)).put("last_transition_at", iso(start))
+        val state = if (off) "POWER_OFF" else "POWER_ON"
+        val device = JSONObject().put("device_id", "TEST").put("effective_state", state)
+            .put("last_known_state", state).put("last_observed_at", iso(observed)).put("last_transition_at", iso(transition))
+        val actual = JSONArray()
+        if (off) actual.put(segment(start, transition, "POWER_ON"))
+        actual.put(segment(transition, observed, state)).put(segment(observed, end, "UNKNOWN"))
         val timeline = JSONObject().put("date_local", date.toString()).put("start", iso(start)).put("end", iso(end))
             .put("day_status", days.getJSONObject(0).getString("status")).put("schedule_state", "ScheduleApplies")
             .put("schedule_verified", true).put("schedule_checked_at", iso(now)).put("plan_basis", "current").put("planned", slots)
-            .put("segments", JSONArray().put(segment(start, observed, "POWER_ON")).put(segment(observed, end, "UNKNOWN")))
-            .put("actual_outage_minutes", 0).put("actual_on_minutes", (observed - start) / 60000.0)
+            .put("segments", actual)
+            .put("actual_outage_minutes", if (off) (observed - transition) / 60000.0 else 0.0)
+            .put("actual_on_minutes", ((if (off) transition else observed) - start) / 60000.0)
             .put("observed_minutes", (observed - start) / 60000.0).put("unknown_minutes", 1)
         return ViewerState(connected = true, group = "TEST", location = "TEST · Локація", deviceId = "TEST",
             status = JSONObject().put("sensor_schedule_group", "TEST").put("devices", JSONArray().put(device)),
@@ -89,37 +95,49 @@ class PlannerExperienceTest {
 
     @Test fun oneHomeOpensTheUnifiedHistoryAndReturns() {
         show()
-        compose.onNodeWithText("Світло є").assertIsDisplayed()
+        compose.onNodeWithText("До вимкнення").assertIsDisplayed()
         compose.onNodeWithText("TEST · Локація").assertDoesNotExist()
         compose.onNodeWithContentDescription("Оновити").assertDoesNotExist()
         compose.onNodeWithText("Зміни").assertDoesNotExist()
         compose.onNodeWithText("Аналітика").assertDoesNotExist()
-        capture("110-home-dark.png")
-        compose.onNodeWithContentDescription("Історія", useUnmergedTree = true).performClick()
+        capture("120-home-dark.png")
+        compose.onNodeWithContentDescription("Налаштування").performClick()
+        compose.onNodeWithText("Історія").performClick()
         compose.onNodeWithText("Статистика").assertExists()
         compose.onNodeWithText("Зміни графіка").performClick()
         compose.onNodeWithText("Архів графіка").assertExists()
         capture("100-history-changes.png")
         compose.onNodeWithContentDescription("Назад").performClick()
-        compose.onNodeWithText("Світло є").assertIsDisplayed()
+        compose.onNodeWithText("До вимкнення").assertIsDisplayed()
     }
 
     @Test fun oneScheduleShowsBothDaysAboveTheComparison() {
-        show()
+        show(360)
         compose.onNodeWithText("Найближчі години").assertDoesNotExist()
-        val today = compose.onNodeWithText("Сьогодні").fetchSemanticsNode().boundsInRoot
-        val tomorrow = compose.onNodeWithText("Завтра").fetchSemanticsNode().boundsInRoot
-        val comparison = compose.onNodeWithText("План і факт").fetchSemanticsNode().boundsInRoot
-        org.junit.Assert.assertTrue(today.top < tomorrow.top && tomorrow.top < comparison.top)
-        compose.onNodeWithText("План і факт").performScrollTo().performClick()
+        compose.onNodeWithText("Сьогодні").assertExists()
+        compose.onNodeWithText("Завтра →").performScrollTo().performClick()
+        compose.onNodeWithText("Завтра").assertIsDisplayed()
+        compose.onNodeWithText("← Сьогодні").performClick()
+        compose.onNodeWithContentDescription("План і факт").performScrollTo().performClick()
         compose.onNodeWithText("Дані та журнал").assertExists()
     }
 
+    @Test fun outageShowsARealRestorationAndOpensSources() {
+        render(fixture(off = true), 400, 1f)
+        compose.onNodeWithText("До включення").assertIsDisplayed()
+        compose.onNodeWithText("2:12").assertIsDisplayed()
+        compose.onNodeWithText("Включать").assertExists()
+        compose.onNodeWithText("Відключать").assertExists()
+        capture("120-outage-dark.png")
+        compose.onNodeWithText("До включення").performClick()
+        compose.onNodeWithText("Sensor · фактичний стан").assertIsDisplayed()
+    }
+
     @Test fun measuredDayRemainsAccessibleFromTheComparison() {
-        show()
-        compose.onNodeWithText("Дані сенсора ·", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Графік перевірено ·", substring = true).assertExists()
-        compose.onNodeWithText("План і факт").performScrollTo().performClick()
+        show(430)
+        compose.onNodeWithText("До вимкнення").assertIsDisplayed()
+        compose.onNodeWithText("План").assertExists()
+        compose.onNodeWithContentDescription("План і факт").performScrollTo().performClick()
         compose.onNodeWithText("Перебіг дня").performClick()
         compose.onNode(hasContentDescription("Факт: Світло є", substring = true)).assertExists()
         capture("100-measured-day.png")
@@ -128,10 +146,11 @@ class PlannerExperienceTest {
     @Test fun narrowLargeFontKeepsPrimaryActionsReachable() {
         show(320, 1.5f)
         compose.onNodeWithContentDescription("Налаштування").assertIsDisplayed()
-        compose.onNodeWithText("Дані сенсора ·", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Завтра").performScrollTo().assertIsDisplayed()
-        capture("110-home-320-large.png")
-        compose.onNodeWithContentDescription("Історія").performClick()
+        compose.onNodeWithText("До вимкнення").assertIsDisplayed()
+        compose.onNodeWithText("Завтра →").performScrollTo().assertIsDisplayed()
+        capture("120-home-320-large.png")
+        compose.onNodeWithContentDescription("Налаштування").performClick()
+        compose.onNodeWithText("Історія").performClick()
         compose.onNodeWithText("Статистика").assertExists()
         capture("100-history-320-large.png")
     }
@@ -145,14 +164,16 @@ class PlannerExperienceTest {
         try {
             render(fixture(), 393, 1f) { instance.intValue }
             val dark = compose.onRoot().captureToImage().asAndroidBitmap().getPixel(8, 150)
-            compose.onNodeWithContentDescription("Світла тема").performClick()
+            compose.onNodeWithContentDescription("Налаштування").performClick()
+            compose.onNodeWithText("Світла тема").performClick()
+            compose.onNodeWithContentDescription("Назад").performClick()
             val light = compose.onRoot().captureToImage().asAndroidBitmap().getPixel(8, 150)
             org.junit.Assert.assertTrue(android.graphics.Color.luminance(light) > android.graphics.Color.luminance(dark))
             compose.runOnIdle { instance.intValue++ }
-            compose.onNodeWithContentDescription("Темна тема").assertIsDisplayed()
-            capture("110-home-light.png")
-            compose.onNodeWithContentDescription("Темна тема").performClick()
-            compose.onNodeWithContentDescription("Світла тема").assertIsDisplayed()
+            capture("120-home-light.png")
+            compose.onNodeWithContentDescription("Налаштування").performClick()
+            compose.onNodeWithText("Темна тема").assertIsDisplayed().performClick()
+            compose.onNodeWithText("Світла тема").assertIsDisplayed()
         } finally {
             prefs.edit().putBoolean("dark", original).commit()
         }
