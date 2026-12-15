@@ -100,7 +100,7 @@ class PlannerExperienceTest {
         compose.onNodeWithContentDescription("Оновити").assertDoesNotExist()
         compose.onNodeWithText("Зміни").assertDoesNotExist()
         compose.onNodeWithText("Аналітика").assertDoesNotExist()
-        capture("120-home-dark.png")
+        capture("arc-home-dark.png")
         compose.onNodeWithContentDescription("Налаштування").performClick()
         compose.onNodeWithText("Історія").performClick()
         compose.onNodeWithText("Статистика").assertExists()
@@ -111,32 +111,31 @@ class PlannerExperienceTest {
         compose.onNodeWithText("До вимкнення").assertIsDisplayed()
     }
 
-    @Test fun oneScheduleShowsBothDaysAboveTheComparison() {
+    @Test fun dialOpensTheDayAndTheCalendarKeepsTomorrowAccessible() {
         show(360)
         compose.onNodeWithText("Найближчі години").assertDoesNotExist()
-        compose.onNodeWithText("Сьогодні").assertExists()
-        compose.onNodeWithText("Завтра →").performScrollTo().performClick()
-        compose.onNodeWithText("Завтра").assertIsDisplayed()
-        compose.onNodeWithText("← Сьогодні").performClick()
-        compose.onNodeWithContentDescription("План і факт").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Добовий циферблат", substring = true).performScrollTo()
+            .performTouchInput { click(androidx.compose.ui.geometry.Offset(center.x, height * .19f)) }
+        compose.onNodeWithText("Сьогодні").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Наступний день").assertIsDisplayed()
         compose.onNodeWithText("Дані та журнал").assertExists()
     }
 
     @Test fun outageShowsARealRestorationAndOpensSources() {
         render(fixture(off = true), 400, 1f)
-        compose.onNodeWithText("До включення").assertIsDisplayed()
-        compose.onNodeWithText("2:12").assertIsDisplayed()
-        compose.onNodeWithText("Включать").assertExists()
-        compose.onNodeWithText("Відключать").assertExists()
-        capture("120-outage-dark.png")
-        compose.onNodeWithText("До включення").performClick()
+        compose.onNodeWithText("До відновлення").assertIsDisplayed()
+        compose.onNodeWithText("2 год 12 хв").assertIsDisplayed()
+        compose.onNodeWithText("Відновлення").assertExists()
+        compose.onNodeWithText("Вимкнення").assertExists()
+        capture("arc-outage-dark.png")
+        compose.onNodeWithText("До відновлення").performClick()
         compose.onNodeWithText("Sensor · фактичний стан").assertIsDisplayed()
     }
 
     @Test fun measuredDayRemainsAccessibleFromTheComparison() {
         show(430)
         compose.onNodeWithText("До вимкнення").assertIsDisplayed()
-        compose.onNodeWithText("План").assertExists()
+        compose.onNodeWithText("Світло сьогодні").assertExists()
         compose.onNodeWithContentDescription("План і факт").performScrollTo().performClick()
         compose.onNodeWithText("Перебіг дня").performClick()
         compose.onNode(hasContentDescription("Факт: Світло є", substring = true)).assertExists()
@@ -147,8 +146,11 @@ class PlannerExperienceTest {
         show(320, 1.5f)
         compose.onNodeWithContentDescription("Налаштування").assertIsDisplayed()
         compose.onNodeWithText("До вимкнення").assertIsDisplayed()
-        compose.onNodeWithText("Завтра →").performScrollTo().assertIsDisplayed()
-        capture("120-home-320-large.png")
+        compose.onNodeWithText("Вимкнення").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("План і факт").performScrollTo().assertIsDisplayed()
+        capture("arc-balance-320-large.png")
+        compose.onNodeWithText("Світло є").performScrollTo().assertIsDisplayed()
+        capture("arc-home-320-large.png")
         compose.onNodeWithContentDescription("Налаштування").performClick()
         compose.onNodeWithText("Історія").performClick()
         compose.onNodeWithText("Статистика").assertExists()
@@ -170,7 +172,7 @@ class PlannerExperienceTest {
             val light = compose.onRoot().captureToImage().asAndroidBitmap().getPixel(8, 150)
             org.junit.Assert.assertTrue(android.graphics.Color.luminance(light) > android.graphics.Color.luminance(dark))
             compose.runOnIdle { instance.intValue++ }
-            capture("120-home-light.png")
+            capture("arc-home-light.png")
             compose.onNodeWithContentDescription("Налаштування").performClick()
             compose.onNodeWithText("Темна тема").assertIsDisplayed().performClick()
             compose.onNodeWithText("Світла тема").assertIsDisplayed()

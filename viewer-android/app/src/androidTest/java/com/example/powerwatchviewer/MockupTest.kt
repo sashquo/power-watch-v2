@@ -59,10 +59,11 @@ class MockupTest {
     }
     @Test fun mainKeepsHistorySeparateFromFutureAndAllSourcesAccessible() {
         show(fixture());compose.onNodeWithText("TEST · Локація").assertDoesNotExist()
-        compose.onNodeWithText("До включення").assertExists()
-        compose.onAllNodesWithContentDescription("Світла немає",substring=true).onFirst().assertIsDisplayed()
+        compose.onNodeWithText("До відновлення").assertExists()
+        compose.onNodeWithText("Світла немає").assertIsDisplayed()
         compose.onNodeWithContentDescription("План і факт").assertExists()
-        compose.onNodeWithText("План").assertExists();compose.onNodeWithText("–зараз",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("Останні зміни").assertExists()
+        compose.onAllNodesWithContentDescription("Факт: Світла немає",substring=true).onFirst().assertExists()
         capture("091-main-393-test.png")
         compose.onNodeWithContentDescription("Налаштування").performClick();compose.onNodeWithText("Історія").performScrollTo().performClick();compose.onNodeWithText("7 днів").assertExists()
         compose.onNodeWithContentDescription("Назад").performClick()
@@ -108,7 +109,7 @@ class MockupTest {
     @Test fun unavailableSensorKeepsMeasuredPastButDoesNotClaimACurrentInterval() {
         val s=fixture();s.status!!.getJSONArray("devices").getJSONObject(0).put("last_observed_at",Instant.now().plusSeconds(60).toString())
         show(s);compose.onNodeWithText("Немає даних").assertExists();compose.onNodeWithText("–зараз",substring=true).assertDoesNotExist()
-        compose.onNodeWithText("До включення").assertDoesNotExist();compose.onNodeWithText("Включать").assertExists()
+        compose.onNodeWithText("До відновлення").assertDoesNotExist();compose.onNodeWithText("Відновлення").assertExists()
         capture("090-unknown-393-test.png")
         compose.onNode(hasText("План і факт") or hasContentDescription("План і факт")).performScrollTo().performClick();compose.onNodeWithText("Перебіг дня").assertExists()
     }
@@ -120,8 +121,8 @@ class MockupTest {
             val button=compose.onNodeWithContentDescription("Налаштування").fetchSemanticsNode().boundsInRoot
             val density=InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
             assertTrue(button.width>=48*density-.5);assertTrue(button.height>=48*density-.5)
-            compose.onNodeWithText("План").assertExists()
-            compose.onNodeWithText("Включать").assertExists()
+            compose.onNodeWithContentDescription("Добовий циферблат",substring=true).assertExists()
+            compose.onNodeWithText("Відновлення").assertExists()
             capture("091-main-320-large-test.png")
             compose.onNode(hasText("План і факт") or hasContentDescription("План і факт")).performScrollTo().performClick()
             compose.onNodeWithText("Перебіг дня").performClick()

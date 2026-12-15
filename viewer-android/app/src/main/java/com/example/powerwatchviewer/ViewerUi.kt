@@ -93,14 +93,28 @@ import java.time.format.DateTimeFormatter
     BackHandler(tab !in primary){back()}
     LaunchedEffect(tab){if(tab=="changes"){model?.refreshChanges();model?.refreshStability()}}
     LaunchedEffect(initialTab,navigationRequest){if(navigationRequest>0){tab=initialTab;if(initialTab in listOf("today","forecast"))model?.selectDate(navigationDate?:today());navigationChange?.let {model?.loadChange(it)}}}
-    val glassHome = s.connected && tab == "today"
-    val homePalette = glassPalette()
-    Scaffold(containerColor=if(glassHome)homePalette.background else Ink,topBar={
-        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start=13.dp,end=13.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically) {
+    val showArc = s.connected && tab == "today"
+    val homePalette = arcPalette()
+    val homeScroll = rememberScrollState()
+    Scaffold(
+        modifier = if (showArc) Modifier.arcBackdrop(homePalette) { homeScroll.value } else Modifier,
+        containerColor = if (showArc) Color.Transparent else Ink,
+        topBar={
+        Row(Modifier.fillMaxWidth().then(if (showArc && homeScroll.value > 0)
+            Modifier.background(homePalette.background.copy(alpha = .96f)) else Modifier)
+            .statusBarsPadding().padding(start=13.dp,end=13.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically) {
             if(tab !in primary)CompactIconButton(Icons.Default.ArrowBack,"Назад",{back()})
             when {
                 !s.connected->Text("Power Watch",Modifier.weight(1f).padding(start=7.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-                tab=="today"->Spacer(Modifier.weight(1f))
+                tab=="today"->Text(
+                    "POWER WATCH",
+                    Modifier.weight(1f).padding(start=7.dp),
+                    color=if(homePalette.dark) Color(0xFFFFF6EC) else homePalette.text,
+                    style=TextStyle(
+                        fontFamily=ArcDisplay,fontWeight=FontWeight.SemiBold,fontSize=10.sp,letterSpacing=3.sp,
+                        shadow=if(homePalette.dark) androidx.compose.ui.graphics.Shadow(Color.Black,blurRadius=5f) else null
+                    )
+                )
                 else->Text(when(tab){"changes","history"->"Історія";"forecast"->"Деталі дня";"alerts"->"Сповіщення";"address"->"Адреса та черга";"sensor"->"Sensor";"privacy"->"Приватність";else->"Налаштування"},Modifier.weight(1f).padding(start=if(tab in primary)7.dp else 0.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
             if(s.connected) {
@@ -109,7 +123,7 @@ import java.time.format.DateTimeFormatter
                     CompactIconButton(Icons.Outlined.Info,"Деталі статистики",{statisticsDetails=true})
                 } else if(tab in primary) {
                     IconButton(onClick={open("settings")}, modifier=Modifier.size(48.dp)) {
-                        Box(Modifier.size(40.dp).background(homePalette.surface, CircleShape)
+                        Box(Modifier.size(38.dp).background(homePalette.background.copy(alpha=.90f), CircleShape)
                             .border(1.dp, homePalette.edge, CircleShape), contentAlignment=Alignment.Center) {
                             Icon(Icons.Default.Settings,"Налаштування",tint=homePalette.text,modifier=Modifier.size(22.dp))
                         }
@@ -119,12 +133,14 @@ import java.time.format.DateTimeFormatter
         }
     }) {insets->
         saved.SaveableStateProvider(tab) {
-            val scroll=rememberScrollState()
+            val scroll=if (showArc) homeScroll else rememberScrollState()
             PullToRefreshBox(isRefreshing=s.loading,onRefresh={
                 model?.refresh()
                 if(tab=="changes") { model?.refreshChanges();model?.refreshStability() }
-            },modifier=Modifier.fillMaxSize().padding(insets).then(if(glassHome)Modifier.glassBackdrop() else Modifier)) {
-            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            },modifier=Modifier.fillMaxSize().padding(insets)) {
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=if(showArc)20.dp else 16.dp),
+                horizontalAlignment=if(showArc)Alignment.CenterHorizontally else Alignment.Start,
+                verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 if(s.loading&&s.status==null)LinearProgressIndicator(Modifier.fillMaxWidth(),color=Blue)
                 if(s.connected&&(s.offline||s.error!=null))SyncStrip(s){model?.refresh()}
                 if(!s.connected){s.error?.let {Text(it,color=MaterialTheme.colorScheme.error)};Pairing(s,model)} else {
@@ -138,7 +154,8 @@ import java.time.format.DateTimeFormatter
                         CompactFilter(tab=="changes","Зміни графіка"){tab="changes"}
                     }
                     when(tab){
-                        "today"->PlannerHome(s,model){open("forecast")}
+                        "today"->ArcHome(s,model,onDay={date->model?.selectDate(date);open("forecast")},
+                            onChanges={id->open("changes");id?.takeIf(String::isNotBlank)?.let {model?.loadChange(it)}})
                         "changes"->ChangesPage(s,model)
                         "history"->PlannerHistory(s,model){date->model?.selectDate(date);open("forecast")}
                         "forecast"->ForecastPage(s,model)

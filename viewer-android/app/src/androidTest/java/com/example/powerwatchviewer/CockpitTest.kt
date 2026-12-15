@@ -48,7 +48,7 @@ class CockpitTest {
         compose.onNodeWithContentDescription("Налаштування").performClick();compose.onNodeWithText("Сповіщення").performClick();compose.onNodeWithText("Тестовий push").assertExists();compose.onNodeWithContentDescription("Назад").performClick();compose.onNodeWithText("Адреса та черга").assertExists()
     }
     @Test fun compactOffAndLargeTypeKeepTimelineAndControlsReachable() {
-        show(fixture("POWER_OFF"),width=320,font=1.5f);compose.onAllNodesWithContentDescription("Світла немає",substring=true).onFirst().assertIsDisplayed();capture("090-regression-off-320-large-test.png")
+        show(fixture("POWER_OFF"),width=320,font=1.5f);compose.onNodeWithText("Світла немає").assertIsDisplayed();capture("090-regression-off-320-large-test.png")
         compose.onNode(hasText("План і факт") or hasContentDescription("План і факт")).performScrollTo().performClick();compose.onNodeWithText("Ніч 00–06").performScrollTo().performClick();capture("090-regression-night-320-test.png")
         compose.onNodeWithText("Точні інтервали").performScrollTo().performClick();compose.onNodeWithText("00:00 → 01:45").performScrollTo().assertIsDisplayed();capture("090-regression-exact-intervals-test.png")
         compose.onNodeWithText("00:00 → 01:45").performClick();compose.onNodeWithText("За графіком · світла немає").assertIsDisplayed();capture("090-regression-interval-details-test.png")
@@ -85,7 +85,7 @@ class CockpitTest {
         val s=fixture("POWER_OFF",stale=true);val now=Instant.now();val end=now.plusSeconds(1800)
         s.status!!.getJSONArray("devices").getJSONObject(0).put("last_observed_at",now.toString())
         s.schedule!!.put("slots",JSONArray().put(JSONObject().put("status","ScheduleApplies").put("start_utc",now.minusSeconds(600).toString()).put("end_utc",end.toString())))
-        show(s);compose.onNodeWithText("Світла немає").assertIsDisplayed();compose.onNodeWithText("До включення").assertDoesNotExist()
+        show(s);compose.onNodeWithText("Світла немає").assertIsDisplayed();compose.onNodeWithText("До відновлення").assertDoesNotExist()
         compose.onNodeWithText("Збережений план · "+friendlyTime(end.toString())).assertDoesNotExist()
         capture("090-regression-stale-hero-test.png")
         compose.onNodeWithText("Збережений план").assertExists();capture("090-regression-sources-test.png")

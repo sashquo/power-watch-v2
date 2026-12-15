@@ -151,7 +151,7 @@ class ViewerUiTest {
         val s=ViewerState(connected=true,deviceId="TEST",location="TEST location",status=JSONObject().put("devices",org.json.JSONArray().put(device)),timeline=t,schedule=JSONObject().put("state","FRESH").put("fetched_at",now.toString()).put("days",org.json.JSONArray().put(JSONObject().put("date_local",today()).put("status","ScheduleApplies")).put(JSONObject().put("date_local",day.plusDays(1).toString()).put("status","ScheduleApplies"))).put("slots",org.json.JSONArray().put(slot)))
         compose.setContent { PowerTheme { Column(Modifier.fillMaxSize()) { Text("ТЕСТОВІ ДАНІ · UI test",color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF49305E)).padding(4.dp),style=androidx.compose.material3.MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(s,null)} } } }
         compose.onAllNodesWithContentDescription("Світло є",substring=true).onFirst().assertExists()
-        compose.onNodeWithText("0:30").assertIsDisplayed();compose.onNodeWithText("До вимкнення").assertExists()
+        compose.onNodeWithText("30 хв").assertIsDisplayed();compose.onNodeWithText("До вимкнення").assertExists()
         compose.onNodeWithContentDescription("План і факт").performScrollTo().assertIsDisplayed()
         capture("dashboard-032-test.png")
         compose.onAllNodesWithContentDescription("Світло є",substring=true).onFirst().performScrollTo()

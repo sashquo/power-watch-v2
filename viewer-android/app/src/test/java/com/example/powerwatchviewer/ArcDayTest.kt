@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
 
-class GlassHomeLogicTest {
+class ArcDayTest {
     private val date = LocalDate.parse("2026-12-08")
     private fun at(hour: Int, minute: Int = 0, day: LocalDate = date) =
         day.atTime(hour, minute).atZone(Kyiv).toInstant()
@@ -35,17 +35,16 @@ class GlassHomeLogicTest {
             status = JSONObject().put("sensor_schedule_group", "TEST").put("devices", JSONArray().put(device)))
     }
 
-    private fun forecast(s: ViewerState, hour: Int): GlassForecast {
+    private fun forecast(s: ViewerState, hour: Int): HomeForecast {
         val now = at(hour).toEpochMilli()
-        return glassForecast(s, s.status!!.getJSONArray("devices").getJSONObject(0), now,
-            listOf(glassPlanDay(s.schedule, date, now), glassPlanDay(s.schedule, date.plusDays(1), now)))
+        return homeForecast(s, s.status!!.getJSONArray("devices").getJSONObject(0), now,
+            listOf(homePlanDay(s.schedule, date, now), homePlanDay(s.schedule, date.plusDays(1), now)))
     }
 
     @Test fun ordersOutageAndRestorationFromTheCurrentState() {
         val f = forecast(fixture(11, "POWER_ON"), 11)
         assertEquals(listOf("POWER_OFF", "POWER_ON"), f.events.map { it.state })
         assertEquals(listOf(at(13).toEpochMilli(), at(19).toEpochMilli()), f.events.map { it.at })
-        assertEquals(.4f, f.remainingFraction(at(11).toEpochMilli())!!, .001f)
     }
 
     @Test fun restorationDoesNotAssumeAnotherOutageAtMidnight() {
@@ -58,51 +57,66 @@ class GlassHomeLogicTest {
 
     @Test fun passedBoundaryWaitsAndAStaleSensorHasNoCountdown() {
         val late = forecast(fixture(20, "POWER_OFF"), 20)
-        assertTrue(late.pending(at(20).toEpochMilli()))
+        assertTrue(late.target!!.late)
         assertTrue(late.events.all { it.at == null })
         val stale = fixture(16, "POWER_OFF")
         stale.status!!.getJSONArray("devices").getJSONObject(0).put("last_observed_at", at(15).toString())
         assertNull(forecast(stale, 16).target)
     }
 
-    @Test fun summaryRequiresMeasurementsAndClipsThemAtTheClock() {
+    @Test fun dialAndBalanceKeepMeasuredGapsAndClipThePlanAtTheClock() {
         val s = fixture(11, "POWER_ON")
         val now = at(11).toEpochMilli()
-        val plan = glassPlanDay(s.schedule, date, now)
+        val plan = homePlanDay(s.schedule, date, now)
         val segments = s.timeline!!.getJSONArray("segments")
         segments.getJSONObject(0).put("start", at(7).toString()).put("end", at(18).toString())
-        assertEquals(60.0, glassComparison(s.timeline, plan, now)!!.extraLight, .001)
-        assertEquals(0.0, glassComparison(s.timeline, plan, now)!!.extraOutage, .001)
-        assertNull(glassComparison(null, plan, now))
-        assertNull(glassComparison(s.timeline, glassPlanDay(null, date, now), now))
+        val arc = arcDay(plan, s.timeline, null, now)
+        assertEquals(4 * 3_600_000L, arc.light)
+        assertEquals(0L, arc.outage)
+        assertEquals(7 * 3_600_000L, arc.unmeasured)
+        assertEquals(listOf("UNKNOWN", "POWER_ON"), arc.actual.map { it.state })
+        assertEquals(now, arc.actual.last().end)
+        assertEquals(now, arc.planned.first().start)
+        assertEquals(listOf("POWER_ON", "POWER_OFF", "POWER_ON"), arc.planned.map { it.state })
+        assertFalse(arcDay(plan, null, null, now).hasMeasurements)
     }
 
-    @Test fun timelineKeepsRealBoundsAndLabelsDoNotOverlap() {
-        val s = fixture(11, "POWER_ON")
-        val plan = glassPlanDay(s.schedule, date, at(11).toEpochMilli())
-        val ticks = glassBoundaryTicks(plan, glassPlanIntervals(plan))
-        assertEquals(listOf("00:00", "03:30", "08:00", "13:00", "19:00", "24:00"), ticks.map { it.label })
-        val placed = staggerGlassTicks(ticks, ticks.first().at, ticks.last().at, 260f, 5f, 3) { 45f }
-        assertEquals(ticks.size, placed.size)
-        assertTrue(placed.all { it.left >= 0 && it.left + 45f <= 260f })
-        placed.groupBy { it.lane }.values.forEach { lane ->
-            lane.sortedBy { it.left }.zipWithNext().forEach { (a, b) -> assertTrue(a.left + 50f <= b.left) }
+    @Test fun dialUsesBothKyivDstDayLengths() {
+        for ((day, hours) in listOf("2026-03-29" to 23, "2026-10-25" to 25)) {
+            val date = LocalDate.parse(day)
+            val now = at(11, day = date).toEpochMilli()
+            val plan = homePlanDay(null, date, now)
+            val arc = arcDay(plan, null, null, now)
+            assertEquals(hours * 3_600_000L, arc.end - arc.start)
+            assertEquals("UNKNOWN", arc.planned.single().state)
+            assertEquals(arc.elapsed, arc.unmeasured)
         }
-        val shortDay = LocalDate.parse("2026-03-29")
-        val unknown = glassPlanDay(null, shortDay, at(11).toEpochMilli())
-        val interval = glassPlanIntervals(unknown).single()
-        assertEquals("UNKNOWN", interval.state)
-        assertEquals(23 * 60 * 60_000L, interval.end - interval.start)
     }
 
     @Test fun scheduleLoadingKeepsTheCachedPlanOnlyForItsOwnDate() {
         val s = fixture(11, "POWER_ON")
         val now = at(11).toEpochMilli()
-        val saved = glassPlanDay(s.schedule, date, now)
-        val fallback = glassPlanDay(null, date, now, saved)
-        assertTrue(glassPlanIntervals(fallback).any { it.state == "POWER_OFF" })
+        val saved = homePlanDay(s.schedule, date, now)
+        val fallback = homePlanDay(null, date, now, saved)
+        assertTrue(homePlanIntervals(fallback).any { it.state == "POWER_OFF" })
         assertFalse(fallback.getBoolean("schedule_verified"))
         assertTrue(saved.getBoolean("schedule_verified"))
-        assertEquals("UNKNOWN", glassPlanIntervals(glassPlanDay(null, date.plusDays(1), now, saved)).single().state)
+        assertEquals("UNKNOWN", homePlanIntervals(homePlanDay(null, date.plusDays(1), now, saved)).single().state)
+    }
+
+    @Test fun liveRunDoesNotColorOrCountTheUnmeasuredTail() {
+        val s = fixture(16, "POWER_OFF")
+        val now = at(16).toEpochMilli()
+        val observed = at(15, 58).toEpochMilli()
+        val device = s.status!!.getJSONArray("devices").getJSONObject(0)
+        device.put("last_observed_at", at(15, 58).toString())
+        s.timeline!!.getJSONArray("segments").getJSONObject(0).put("end", at(15, 58).toString())
+        val arc = arcDay(homePlanDay(s.schedule, date, now), s.timeline, device, now)
+        val current = arc.actual.first { it.state == "POWER_OFF" }
+        assertTrue(arc.active(current))
+        assertEquals(observed, current.end)
+        assertEquals(observed - at(13, 33).toEpochMilli(), arc.outage)
+        assertEquals("UNKNOWN", arc.actual.last().state)
+        assertEquals(now, arc.actual.last().end)
     }
 }

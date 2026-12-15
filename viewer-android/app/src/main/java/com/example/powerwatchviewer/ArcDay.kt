@@ -1,0 +1,55 @@
+package com.example.powerwatchviewer
+
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+
+internal data class ArcDay(
+    val date: LocalDate,
+    val frame: JSONObject,
+    val start: Long,
+    val end: Long,
+    val now: Long,
+    val actual: List<ChartInterval>,
+    val planned: List<ChartInterval>,
+    val run: StoryPeriod?
+) {
+    val elapsed = now - start
+    val light = actual.filter { it.state == "POWER_ON" }.sumOf { it.end - it.start }
+    val outage = actual.filter { it.state == "POWER_OFF" }.sumOf { it.end - it.start }
+    val unmeasured = (elapsed - light - outage).coerceAtLeast(0)
+    val hasMeasurements = light + outage > 0
+}
+
+internal fun arcDay(plan: JSONObject, timeline: JSONObject?, device: JSONObject?, time: Long): ArcDay {
+    val date = LocalDate.parse(plan.getString("date_local"))
+    val start = date.atStartOfDay(Kyiv).toInstant().toEpochMilli()
+    val end = date.plusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli()
+    val now = time.coerceIn(start, end)
+    val measured = timeline?.takeIf { it.optString("date_local") == date.toString() }
+    val frame = JSONObject((measured ?: plan).toString())
+        .put("start", Instant.ofEpochMilli(start).toString())
+        .put("end", Instant.ofEpochMilli(end).toString())
+    val actual = chartIntervals(frame, measured?.optJSONArray("segments")?.objects().orEmpty(), planned = false)
+        .mapNotNull { period ->
+            val clippedEnd = minOf(period.end, now)
+            if (clippedEnd <= period.start) null else period.copy(end = clippedEnd)
+        }
+    val planned = homePlanIntervals(plan).mapNotNull { period ->
+        val clippedStart = maxOf(period.start, now)
+        if (period.end <= clippedStart) null else period.copy(start = clippedStart)
+    }
+    return ArcDay(date, frame, start, end, now, actual, planned, currentRun(measured?.let { frame }, device, now))
+}
+
+internal fun ArcDay.active(period: ChartInterval): Boolean =
+    run?.let { period.state == it.state && period.end == it.end && period.start >= it.start } == true
+
+internal fun arcDuration(milliseconds: Long): String {
+    val total = milliseconds / 60_000
+    return when {
+        milliseconds in 1 until 60_000 -> "Менше хвилини"
+        total % 60 == 0L && total >= 60 -> "${total / 60} год"
+        else -> minutes(total.toDouble())
+    }
+}
