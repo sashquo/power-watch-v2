@@ -4,7 +4,7 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 
-internal data class ArcDay(
+internal data class DashboardDay(
     val date: LocalDate,
     val frame: JSONObject,
     val start: Long,
@@ -21,7 +21,7 @@ internal data class ArcDay(
     val hasMeasurements = light + outage > 0
 }
 
-internal fun arcDay(plan: JSONObject, timeline: JSONObject?, device: JSONObject?, time: Long): ArcDay {
+internal fun dashboardDay(plan: JSONObject, timeline: JSONObject?, device: JSONObject?, time: Long): DashboardDay {
     val date = LocalDate.parse(plan.getString("date_local"))
     val start = date.atStartOfDay(Kyiv).toInstant().toEpochMilli()
     val end = date.plusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli()
@@ -39,13 +39,13 @@ internal fun arcDay(plan: JSONObject, timeline: JSONObject?, device: JSONObject?
         val clippedStart = maxOf(period.start, now)
         if (period.end <= clippedStart) null else period.copy(start = clippedStart)
     }
-    return ArcDay(date, frame, start, end, now, actual, planned, currentRun(measured?.let { frame }, device, now))
+    return DashboardDay(date, frame, start, end, now, actual, planned, currentRun(measured?.let { frame }, device, now))
 }
 
-internal fun ArcDay.active(period: ChartInterval): Boolean =
+internal fun DashboardDay.active(period: ChartInterval): Boolean =
     run?.let { period.state == it.state && period.end == it.end && period.start >= it.start } == true
 
-internal fun arcDuration(milliseconds: Long): String {
+internal fun dashboardDuration(milliseconds: Long): String {
     val total = milliseconds / 60_000
     return when {
         milliseconds in 1 until 60_000 -> "Менше хвилини"

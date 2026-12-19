@@ -42,10 +42,10 @@ class CockpitTest {
     }
     private fun show(s: ViewerState=fixture(),tab: String="today",width: Int=393,font: Float=1f) {compose.setContent {val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,font)){PowerTheme {Column(Modifier.requiredWidth(width.dp).fillMaxHeight()){Text("TEST · 0.9.0 · ДЕМО",modifier=Modifier.fillMaxWidth().background(Color(0xFF39465B)),color=Color.White,style=MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(s,null,tab)}}}}}}
     @Test fun mainHasOneHomeAndSettingsRetainsPush() {
-        show();compose.onNodeWithContentDescription("Налаштування").assertIsDisplayed();compose.onNodeWithText("Зміни").assertDoesNotExist();compose.onNodeWithText("Аналітика").assertDoesNotExist()
+        show();compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist();compose.onNodeWithText("Зміни").assertDoesNotExist();compose.onNodeWithText("Аналітика").assertDoesNotExist()
         compose.onNodeWithContentDescription("Інші розділи").assertDoesNotExist();compose.onNodeWithText("Більше про цей день").assertDoesNotExist()
         capture("090-regression-main-393-test.png")
-        compose.onNodeWithContentDescription("Налаштування").performClick();compose.onNodeWithText("Сповіщення").performClick();compose.onNodeWithText("Тестовий push").assertExists();compose.onNodeWithContentDescription("Назад").performClick();compose.onNodeWithText("Адреса та черга").assertExists()
+        compose.onNodeWithText("Історія").performScrollTo().performClick();compose.onNodeWithText("Статистика").assertExists()
     }
     @Test fun compactOffAndLargeTypeKeepTimelineAndControlsReachable() {
         show(fixture("POWER_OFF"),width=320,font=1.5f);compose.onNodeWithText("Світла немає").assertIsDisplayed();capture("090-regression-off-320-large-test.png")
@@ -58,7 +58,7 @@ class CockpitTest {
         compose.onNodeWithContentDescription("Деталі зміни").performScrollTo().performClick();compose.onNodeWithText("Було").assertExists();compose.onNodeWithText("Стало").assertExists();capture("090-regression-change-details-test.png")
     }
     @Test fun offlineUnknownNeverDisplaysDirectionalCountdown() {
-        show(fixture(stale=true));compose.onNodeWithText("Немає даних").assertIsDisplayed();compose.onNodeWithText("До вимкнення").assertDoesNotExist();compose.onNodeWithText("Офлайн · збережені дані").assertExists();capture("090-regression-unknown-offline-test.png")
+        show(fixture(stale=true));compose.onNodeWithText("Немає даних").assertIsDisplayed();compose.onNodeWithText("До вимкнення за графіком").assertDoesNotExist();compose.onNodeWithText("Офлайн · збережені дані").assertExists();capture("090-regression-unknown-offline-test.png")
     }
     @Test fun analyticsKeepsDailyTracksAndDetailedJournal() {
         show(tab="history");compose.onNodeWithContentDescription("Деталі статистики").assertExists();compose.onNodeWithContentDescription("Обрати день").performClick();compose.onNodeWithText("Дані та журнал").performScrollTo().performClick();compose.onNodeWithText("Планово без світла").assertExists();capture("090-regression-analytics-details-test.png")
@@ -85,7 +85,7 @@ class CockpitTest {
         val s=fixture("POWER_OFF",stale=true);val now=Instant.now();val end=now.plusSeconds(1800)
         s.status!!.getJSONArray("devices").getJSONObject(0).put("last_observed_at",now.toString())
         s.schedule!!.put("slots",JSONArray().put(JSONObject().put("status","ScheduleApplies").put("start_utc",now.minusSeconds(600).toString()).put("end_utc",end.toString())))
-        show(s);compose.onNodeWithText("Світла немає").assertIsDisplayed();compose.onNodeWithText("До відновлення").assertDoesNotExist()
+        show(s);compose.onNodeWithText("Світла немає").assertIsDisplayed();compose.onNodeWithText("До відновлення за графіком").assertDoesNotExist()
         compose.onNodeWithText("Збережений план · "+friendlyTime(end.toString())).assertDoesNotExist()
         capture("090-regression-stale-hero-test.png")
         compose.onNodeWithText("Збережений план").assertExists();capture("090-regression-sources-test.png")

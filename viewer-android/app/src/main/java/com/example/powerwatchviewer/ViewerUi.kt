@@ -19,6 +19,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
@@ -52,29 +54,23 @@ import java.time.format.DateTimeFormatter
 
 @Composable fun ViewerScreen(s: ViewerState,model: ViewerModel?,initialTab: String="today",navigationRequest: Long=0,navigationDate: String?=null,navigationChange: String?=null) {
     val context = LocalContext.current
-    val preferences = remember(context) { context.getSharedPreferences("viewer-appearance", 0) }
-    val defaultDark = LocalViewerDark.current
-    var dark by remember(preferences) { mutableStateOf(preferences.getBoolean("dark", defaultDark)) }
     if (model != null) SideEffect {
         (context as? ComponentActivity)?.window?.let { window ->
             WindowCompat.getInsetsController(window, window.decorView).apply {
-                isAppearanceLightStatusBars = !dark
-                isAppearanceLightNavigationBars = !dark
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
             }
         }
     }
-    PowerTheme(dark) {
-        ViewerContent(s, model, initialTab, navigationRequest, navigationDate, navigationChange, dark) {
-            dark = !dark
-            preferences.edit().putBoolean("dark", dark).apply()
-        }
+    PowerTheme {
+        ViewerContent(s, model, initialTab, navigationRequest, navigationDate, navigationChange)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun ViewerContent(
     s: ViewerState, model: ViewerModel?, initialTab: String, navigationRequest: Long,
-    navigationDate: String?, navigationChange: String?, dark: Boolean, onTheme: () -> Unit
+    navigationDate: String?, navigationChange: String?
 ) {
     val context=LocalContext.current
     LaunchedEffect(s.connected) {
@@ -87,90 +83,112 @@ import java.time.format.DateTimeFormatter
     var parent by rememberSaveable {mutableStateOf("today")}
     var statisticsDetails by remember {mutableStateOf(false)}
     val saved=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-    val primary=listOf("today")
-    fun open(key: String) {parent=tab;tab=key}
-    fun back(){tab=when(tab){"alerts","address","sensor","privacy"->"settings";"forecast"->parent.takeIf {it in listOf("today","changes","history")}?:"today";else->"today"}}
-    BackHandler(tab !in primary){back()}
-    LaunchedEffect(tab){if(tab=="changes"){model?.refreshChanges();model?.refreshStability()}}
-    LaunchedEffect(initialTab,navigationRequest){if(navigationRequest>0){tab=initialTab;if(initialTab in listOf("today","forecast"))model?.selectDate(navigationDate?:today());navigationChange?.let {model?.loadChange(it)}}}
-    val showArc = s.connected && tab == "today"
-    val homePalette = arcPalette()
+    fun open(key: String) { parent = tab; tab = key }
+    fun back() {
+        tab = if (tab == "forecast") parent.takeIf { it in listOf("today", "changes", "history") } ?: "today" else "today"
+    }
+    BackHandler(s.connected && tab != "today") { back() }
+    LaunchedEffect(tab) {
+        if (tab == "changes") {
+            model?.refreshChanges()
+            model?.refreshStability()
+        }
+    }
+    LaunchedEffect(initialTab, navigationRequest) {
+        if (navigationRequest > 0) {
+            tab = initialTab
+            if (initialTab in listOf("today", "forecast")) model?.selectDate(navigationDate ?: today())
+            navigationChange?.let { model?.loadChange(it) }
+        }
+    }
+    val showHome = s.connected && tab == "today"
+    val now = liveClock()
+    val devices = s.status?.optJSONArray("devices")?.objects().orEmpty()
+    val device = devices.find { it.optString("device_id") == s.deviceId }
+    val current = effectiveState(device, now)
     val homeScroll = rememberScrollState()
+    var reconnect by rememberSaveable { mutableStateOf(false) }
     Scaffold(
-        modifier = if (showArc) Modifier.arcBackdrop(homePalette) { homeScroll.value } else Modifier,
-        containerColor = if (showArc) Color.Transparent else Ink,
-        topBar={
-        Row(Modifier.fillMaxWidth().then(if (showArc && homeScroll.value > 0)
-            Modifier.background(homePalette.background.copy(alpha = .96f)) else Modifier)
-            .statusBarsPadding().padding(start=13.dp,end=13.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(tab !in primary)CompactIconButton(Icons.Default.ArrowBack,"Назад",{back()})
-            when {
-                !s.connected->Text("Power Watch",Modifier.weight(1f).padding(start=7.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-                tab=="today"->Text(
-                    "POWER WATCH",
-                    Modifier.weight(1f).padding(start=7.dp),
-                    color=if(homePalette.dark) Color(0xFFFFF6EC) else homePalette.text,
-                    style=TextStyle(
-                        fontFamily=ArcDisplay,fontWeight=FontWeight.SemiBold,fontSize=10.sp,letterSpacing=3.sp,
-                        shadow=if(homePalette.dark) androidx.compose.ui.graphics.Shadow(Color.Black,blurRadius=5f) else null
-                    )
-                )
-                else->Text(when(tab){"changes","history"->"Історія";"forecast"->"Деталі дня";"alerts"->"Сповіщення";"address"->"Адреса та черга";"sensor"->"Sensor";"privacy"->"Приватність";else->"Налаштування"},Modifier.weight(1f).padding(start=if(tab in primary)7.dp else 0.dp),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+        modifier = if (showHome) Modifier.dashboardAtmosphere(current) { homeScroll.value } else Modifier,
+        containerColor = if (showHome) Color.Transparent else Ink,
+        topBar = {
+            if (s.connected && !showHome) {
+                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 13.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    CompactIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", { back() })
+                    Text(if (tab == "forecast") "Деталі дня" else "Історія", Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (tab == "history") {
+                        CompactIconButton(Icons.Default.CalendarToday, "Обрати день", { open("forecast") })
+                        CompactIconButton(Icons.Outlined.Info, "Деталі статистики", { statisticsDetails = true })
+                    }
+                }
             }
-            if(s.connected) {
-                if(tab=="history") {
-                    CompactIconButton(Icons.Default.CalendarToday,"Обрати день",{open("forecast")})
-                    CompactIconButton(Icons.Outlined.Info,"Деталі статистики",{statisticsDetails=true})
-                } else if(tab in primary) {
-                    IconButton(onClick={open("settings")}, modifier=Modifier.size(48.dp)) {
-                        Box(Modifier.size(38.dp).background(homePalette.background.copy(alpha=.90f), CircleShape)
-                            .border(1.dp, homePalette.edge, CircleShape), contentAlignment=Alignment.Center) {
-                            Icon(Icons.Default.Settings,"Налаштування",tint=homePalette.text,modifier=Modifier.size(22.dp))
+        }
+    ) { insets ->
+        saved.SaveableStateProvider(tab) {
+            val scroll = if (showHome) homeScroll else rememberScrollState()
+            PullToRefreshBox(isRefreshing = s.loading, onRefresh = {
+                model?.refresh()
+                if (tab == "changes") {
+                    model?.refreshChanges()
+                    model?.refreshStability()
+                }
+            }, modifier = Modifier.fillMaxSize().padding(insets)) {
+                Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = if (showHome) 18.dp else 16.dp),
+                    horizontalAlignment = if (showHome) Alignment.CenterHorizontally else Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!s.connected) {
+                        Spacer(Modifier.height(14.dp))
+                        s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        Pairing(s, model)
+                    } else {
+                        if (tab in listOf("history", "changes")) {
+                            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CompactFilter(tab == "history", "Статистика") { tab = "history" }
+                                CompactFilter(tab == "changes", "Зміни графіка") { tab = "changes" }
+                            }
+                        }
+                        when (tab) {
+                            "today" -> DashboardHome(s, model, current, now,
+                                onDay = { date -> model?.selectDate(date); open("forecast") },
+                                onHistory = { open("history") },
+                                onChanges = { id ->
+                                    open("changes")
+                                    id?.takeIf(String::isNotBlank)?.let { model?.loadChange(it) }
+                                })
+                            "changes" -> ChangesPage(s, model)
+                            "history" -> PlannerHistory(s, model) { date -> model?.selectDate(date); open("forecast") }
+                            "forecast" -> ForecastPage(s, model)
+                        }
+                        if (s.offline || s.error != null) SyncStrip(s) { model?.refresh() }
+                        if (showHome && devices.size > 1) {
+                            Row(Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                devices.forEach { item ->
+                                    val id = item.getString("device_id")
+                                    FilterChip(s.deviceId == id, onClick = { model?.selectDevice(id) }, label = { Text(id) })
+                                }
+                            }
+                        }
+                        if (showHome && s.error?.contains("Під’єднайся знову") == true) {
+                            TextButton(onClick = { reconnect = true }) { Text("Під’єднатись знову") }
                         }
                     }
+                    Spacer(Modifier.height(20.dp))
                 }
+                if (statisticsDetails && tab == "history") AnalyticsDetails(s, model) { statisticsDetails = false }
             }
         }
-    }) {insets->
-        saved.SaveableStateProvider(tab) {
-            val scroll=if (showArc) homeScroll else rememberScrollState()
-            PullToRefreshBox(isRefreshing=s.loading,onRefresh={
-                model?.refresh()
-                if(tab=="changes") { model?.refreshChanges();model?.refreshStability() }
-            },modifier=Modifier.fillMaxSize().padding(insets)) {
-            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=if(showArc)20.dp else 16.dp),
-                horizontalAlignment=if(showArc)Alignment.CenterHorizontally else Alignment.Start,
-                verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                if(s.loading&&s.status==null)LinearProgressIndicator(Modifier.fillMaxWidth(),color=Blue)
-                if(s.connected&&(s.offline||s.error!=null))SyncStrip(s){model?.refresh()}
-                if(!s.connected){s.error?.let {Text(it,color=MaterialTheme.colorScheme.error)};Pairing(s,model)} else {
-                    val devices=s.status?.optJSONArray("devices")?.objects().orEmpty()
-                    if(devices.size>1)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){devices.forEach {d->FilterChip(s.deviceId==d.optString("device_id"),onClick={model?.selectDevice(d.getString("device_id"))},label={Text(d.getString("device_id"))})}}
-                    if(tab in listOf("history","changes"))Row(
-                        Modifier.fillMaxWidth().padding(bottom=8.dp),
-                        horizontalArrangement=Arrangement.spacedBy(8.dp)
-                    ) {
-                        CompactFilter(tab=="history","Статистика"){tab="history"}
-                        CompactFilter(tab=="changes","Зміни графіка"){tab="changes"}
-                    }
-                    when(tab){
-                        "today"->ArcHome(s,model,onDay={date->model?.selectDate(date);open("forecast")},
-                            onChanges={id->open("changes");id?.takeIf(String::isNotBlank)?.let {model?.loadChange(it)}})
-                        "changes"->ChangesPage(s,model)
-                        "history"->PlannerHistory(s,model){date->model?.selectDate(date);open("forecast")}
-                        "forecast"->ForecastPage(s,model)
-                        "settings"->CockpitSettings(s,dark,onTheme){open(it)}
-                        "alerts"->AlertsPage(s,model)
-                        "address"->LocationSettings(s,model)
-                        "sensor"->SensorDetails(s,model)
-                        "privacy"->PrivacyDetails(s,model)
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
-            }
-            if(statisticsDetails&&tab=="history")AnalyticsDetails(s,model){statisticsDetails=false}
-            }
-        }
+    }
+    if (reconnect) {
+        AlertDialog(onDismissRequest = { reconnect = false }, title = { Text("Під’єднатись знову") },
+            text = { Text("Підготуй новий код підключення. Збережений кеш буде очищено.") },
+            confirmButton = { TextButton(onClick = { reconnect = false; model?.disconnect() }) { Text("Продовжити") } },
+            dismissButton = { TextButton(onClick = { reconnect = false }) { Text("Назад") } }
+        )
     }
 }
 @Composable fun Panel(content: @Composable ColumnScope.() -> Unit) {

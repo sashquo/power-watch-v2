@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
 
-class ArcDayTest {
+class DashboardDayTest {
     private val date = LocalDate.parse("2026-12-08")
     private fun at(hour: Int, minute: Int = 0, day: LocalDate = date) =
         day.atTime(hour, minute).atZone(Kyiv).toInstant()
@@ -70,7 +70,7 @@ class ArcDayTest {
         val plan = homePlanDay(s.schedule, date, now)
         val segments = s.timeline!!.getJSONArray("segments")
         segments.getJSONObject(0).put("start", at(7).toString()).put("end", at(18).toString())
-        val arc = arcDay(plan, s.timeline, null, now)
+        val arc = dashboardDay(plan, s.timeline, null, now)
         assertEquals(4 * 3_600_000L, arc.light)
         assertEquals(0L, arc.outage)
         assertEquals(7 * 3_600_000L, arc.unmeasured)
@@ -78,7 +78,7 @@ class ArcDayTest {
         assertEquals(now, arc.actual.last().end)
         assertEquals(now, arc.planned.first().start)
         assertEquals(listOf("POWER_ON", "POWER_OFF", "POWER_ON"), arc.planned.map { it.state })
-        assertFalse(arcDay(plan, null, null, now).hasMeasurements)
+        assertFalse(dashboardDay(plan, null, null, now).hasMeasurements)
     }
 
     @Test fun dialUsesBothKyivDstDayLengths() {
@@ -86,7 +86,7 @@ class ArcDayTest {
             val date = LocalDate.parse(day)
             val now = at(11, day = date).toEpochMilli()
             val plan = homePlanDay(null, date, now)
-            val arc = arcDay(plan, null, null, now)
+            val arc = dashboardDay(plan, null, null, now)
             assertEquals(hours * 3_600_000L, arc.end - arc.start)
             assertEquals("UNKNOWN", arc.planned.single().state)
             assertEquals(arc.elapsed, arc.unmeasured)
@@ -111,7 +111,7 @@ class ArcDayTest {
         val device = s.status!!.getJSONArray("devices").getJSONObject(0)
         device.put("last_observed_at", at(15, 58).toString())
         s.timeline!!.getJSONArray("segments").getJSONObject(0).put("end", at(15, 58).toString())
-        val arc = arcDay(homePlanDay(s.schedule, date, now), s.timeline, device, now)
+        val arc = dashboardDay(homePlanDay(s.schedule, date, now), s.timeline, device, now)
         val current = arc.actual.first { it.state == "POWER_OFF" }
         assertTrue(arc.active(current))
         assertEquals(observed, current.end)

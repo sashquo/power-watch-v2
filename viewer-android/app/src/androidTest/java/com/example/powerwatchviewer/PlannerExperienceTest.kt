@@ -95,20 +95,21 @@ class PlannerExperienceTest {
 
     @Test fun oneHomeOpensTheUnifiedHistoryAndReturns() {
         show()
-        compose.onNodeWithText("До вимкнення").assertIsDisplayed()
+        compose.onNodeWithText("До вимкнення за графіком").assertIsDisplayed()
         compose.onNodeWithText("TEST · Локація").assertDoesNotExist()
         compose.onNodeWithContentDescription("Оновити").assertDoesNotExist()
         compose.onNodeWithText("Зміни").assertDoesNotExist()
         compose.onNodeWithText("Аналітика").assertDoesNotExist()
-        capture("arc-home-dark.png")
-        compose.onNodeWithContentDescription("Налаштування").performClick()
-        compose.onNodeWithText("Історія").performClick()
+        compose.onNodeWithText("POWER WATCH").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist()
+        capture("v9-home-on.png")
+        compose.onNodeWithText("Історія").performScrollTo().performClick()
         compose.onNodeWithText("Статистика").assertExists()
         compose.onNodeWithText("Зміни графіка").performClick()
         compose.onNodeWithText("Архів графіка").assertExists()
         capture("100-history-changes.png")
         compose.onNodeWithContentDescription("Назад").performClick()
-        compose.onNodeWithText("До вимкнення").assertIsDisplayed()
+        compose.onNodeWithText("До вимкнення за графіком").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun dialOpensTheDayAndTheCalendarKeepsTomorrowAccessible() {
@@ -123,19 +124,20 @@ class PlannerExperienceTest {
 
     @Test fun outageShowsARealRestorationAndOpensSources() {
         render(fixture(off = true), 400, 1f)
-        compose.onNodeWithText("До відновлення").assertIsDisplayed()
+        compose.onNodeWithText("До відновлення за графіком").assertIsDisplayed()
         compose.onNodeWithText("2 год 12 хв").assertIsDisplayed()
         compose.onNodeWithText("Відновлення").assertExists()
         compose.onNodeWithText("Вимкнення").assertExists()
-        capture("arc-outage-dark.png")
-        compose.onNodeWithText("До відновлення").performClick()
+        compose.onAllNodesWithText("через", substring = true).assertCountEquals(0)
+        capture("v9-home-off.png")
+        compose.onNodeWithText("До відновлення за графіком").performClick()
         compose.onNodeWithText("Sensor · фактичний стан").assertIsDisplayed()
     }
 
     @Test fun measuredDayRemainsAccessibleFromTheComparison() {
         show(430)
-        compose.onNodeWithText("До вимкнення").assertIsDisplayed()
-        compose.onNodeWithText("Світло сьогодні").assertExists()
+        compose.onNodeWithText("До вимкнення за графіком").assertIsDisplayed()
+        compose.onNodeWithText("Зі світлом").assertExists()
         compose.onNodeWithContentDescription("План і факт").performScrollTo().performClick()
         compose.onNodeWithText("Перебіг дня").performClick()
         compose.onNode(hasContentDescription("Факт: Світло є", substring = true)).assertExists()
@@ -144,41 +146,24 @@ class PlannerExperienceTest {
 
     @Test fun narrowLargeFontKeepsPrimaryActionsReachable() {
         show(320, 1.5f)
-        compose.onNodeWithContentDescription("Налаштування").assertIsDisplayed()
-        compose.onNodeWithText("До вимкнення").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist()
+        compose.onNodeWithText("До вимкнення за графіком").assertIsDisplayed()
         compose.onNodeWithText("Вимкнення").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("План і факт").performScrollTo().assertIsDisplayed()
-        capture("arc-balance-320-large.png")
+        capture("v9-totals-320-large.png")
         compose.onNodeWithText("Світло є").performScrollTo().assertIsDisplayed()
-        capture("arc-home-320-large.png")
-        compose.onNodeWithContentDescription("Налаштування").performClick()
-        compose.onNodeWithText("Історія").performClick()
+        capture("v9-home-320-large.png")
+        compose.onNodeWithText("Історія").performScrollTo().performClick()
         compose.onNodeWithText("Статистика").assertExists()
         capture("100-history-320-large.png")
     }
 
-    @Test fun lightThemeRecolorsTheScreenAndPersistsAcrossRemount() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val prefs = context.getSharedPreferences("viewer-appearance", 0)
-        val original = prefs.getBoolean("dark", true)
-        val instance = mutableIntStateOf(0)
-        prefs.edit().putBoolean("dark", true).commit()
-        try {
-            render(fixture(), 393, 1f) { instance.intValue }
-            val dark = compose.onRoot().captureToImage().asAndroidBitmap().getPixel(8, 150)
-            compose.onNodeWithContentDescription("Налаштування").performClick()
-            compose.onNodeWithText("Світла тема").performClick()
-            compose.onNodeWithContentDescription("Назад").performClick()
-            val light = compose.onRoot().captureToImage().asAndroidBitmap().getPixel(8, 150)
-            org.junit.Assert.assertTrue(android.graphics.Color.luminance(light) > android.graphics.Color.luminance(dark))
-            compose.runOnIdle { instance.intValue++ }
-            capture("arc-home-light.png")
-            compose.onNodeWithContentDescription("Налаштування").performClick()
-            compose.onNodeWithText("Темна тема").assertIsDisplayed().performClick()
-            compose.onNodeWithText("Світла тема").assertIsDisplayed()
-        } finally {
-            prefs.edit().putBoolean("dark", original).commit()
-        }
+    @Test fun homeOffersReconnectOnlyAfterSessionFailure() {
+        render(fixture().copy(error = "Код або підключення вже не діють. Під’єднайся знову."), 393, 1f)
+        compose.onNodeWithText("Під’єднатись знову").performScrollTo().performClick()
+        compose.onNodeWithText("Продовжити").assertIsDisplayed()
+        compose.onNodeWithText("Назад").performClick()
+        compose.onNodeWithText("Продовжити").assertDoesNotExist()
     }
 
     private fun capture(name: String) {

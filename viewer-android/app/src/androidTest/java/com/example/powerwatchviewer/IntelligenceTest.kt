@@ -50,12 +50,12 @@ class IntelligenceTest {
         compose.onAllNodesWithContentDescription("Деталі зміни").onFirst().performScrollTo().performClick()
         compose.onAllNodesWithText("20:00–23:00  →  21:00–23:30").onLast().assertIsDisplayed();compose.onNodeWithContentDescription("Джерела зміни").performClick();compose.onNodeWithText("Опубліковано").assertExists();compose.onNodeWithText("Закрити").performScrollTo().performClick()
     }
-    @Test fun settingsRetainsPushWithoutTheOldEnergyMenu() {
+    @Test fun homeHasHistoryWithoutASettingsMenu() {
         show(ViewerState(connected=true,location="TEST"),"today")
         compose.onNodeWithContentDescription("Інші розділи").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Налаштування").performClick()
-        compose.onNodeWithText("Сповіщення").performClick()
-        compose.onNodeWithText("Тестовий push").assertExists()
+        compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist()
+        compose.onNodeWithText("Історія").performScrollTo().performClick()
+        compose.onNodeWithText("Статистика").assertIsDisplayed()
         compose.onNodeWithText("Енергосистема").assertDoesNotExist()
     }
     @Test fun largeFontsAndDateRangeRemainUsable() {
