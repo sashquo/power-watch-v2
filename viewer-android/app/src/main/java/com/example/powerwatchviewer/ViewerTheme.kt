@@ -57,9 +57,12 @@ internal val LocalViewerDark = staticCompositionLocalOf { true }
 
 @Composable
 fun PowerTheme(dark: Boolean = true, content: @Composable () -> Unit) {
+    val palette = LocalDashboardPalette.current
     CompositionLocalProvider(LocalViewerDark provides dark) {
         MaterialTheme(
-            colorScheme = if (dark) DarkViewerColors else LightViewerColors,
+            colorScheme = if (dark) DarkViewerColors.copy(
+                secondary = palette.outage, tertiary = palette.light
+            ) else LightViewerColors,
             typography = ViewerTypography,
             content = content
         )

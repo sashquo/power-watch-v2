@@ -20,7 +20,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
@@ -54,6 +53,10 @@ import java.time.format.DateTimeFormatter
 
 @Composable fun ViewerScreen(s: ViewerState,model: ViewerModel?,initialTab: String="today",navigationRequest: Long=0,navigationDate: String?=null,navigationChange: String?=null) {
     val context = LocalContext.current
+    val appearance = remember(context.applicationContext) {
+        context.applicationContext.getSharedPreferences("viewer-appearance", 0)
+    }
+    var palette by remember { mutableStateOf(DashboardPalette.fromKey(appearance.getString("accent-palette", null))) }
     if (model != null) SideEffect {
         (context as? ComponentActivity)?.window?.let { window ->
             WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -62,15 +65,20 @@ import java.time.format.DateTimeFormatter
             }
         }
     }
-    PowerTheme {
-        ViewerContent(s, model, initialTab, navigationRequest, navigationDate, navigationChange)
+    CompositionLocalProvider(LocalDashboardPalette provides palette) {
+        PowerTheme {
+            ViewerContent(s, model, initialTab, navigationRequest, navigationDate, navigationChange) { selected ->
+                palette = selected
+                appearance.edit().putString("accent-palette", selected.key).apply()
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun ViewerContent(
     s: ViewerState, model: ViewerModel?, initialTab: String, navigationRequest: Long,
-    navigationDate: String?, navigationChange: String?
+    navigationDate: String?, navigationChange: String?, onPalette: (DashboardPalette) -> Unit
 ) {
     val context=LocalContext.current
     LaunchedEffect(s.connected) {
@@ -158,7 +166,7 @@ import java.time.format.DateTimeFormatter
                                 onChanges = { id ->
                                     open("changes")
                                     id?.takeIf(String::isNotBlank)?.let { model?.loadChange(it) }
-                                })
+                                }, onPalette = onPalette)
                             "changes" -> ChangesPage(s, model)
                             "history" -> PlannerHistory(s, model) { date -> model?.selectDate(date); open("forecast") }
                             "forecast" -> ForecastPage(s, model)

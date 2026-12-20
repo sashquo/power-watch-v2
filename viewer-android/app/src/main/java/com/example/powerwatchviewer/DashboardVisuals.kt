@@ -36,15 +36,13 @@ internal val DashboardMuted = Color(0xFF9FA6B0)
 internal val DashboardLine = DashboardText.copy(alpha = .13f)
 internal val DashboardPanel = Color(0xFF0A0C10).copy(alpha = .75f)
 
-internal fun dashboardColor(state: String): Color = when (state) {
-    "POWER_ON" -> Color(0xFFFFB23E)
-    "POWER_OFF" -> Color(0xFF6FD3FF)
-    else -> DashboardMuted
-}
+@Composable
+internal fun dashboardColor(state: String): Color = LocalDashboardPalette.current.color(state)
 
 @Composable
 internal fun Modifier.dashboardAtmosphere(state: String, scroll: () -> Int): Modifier {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val accent = dashboardColor(state)
     val time = remember { mutableFloatStateOf(20f) }
     val animate = ValueAnimator.areAnimatorsEnabled() && Build.VERSION.SDK_INT >= 33
     LaunchedEffect(lifecycle, animate) {
@@ -64,7 +62,7 @@ internal fun Modifier.dashboardAtmosphere(state: String, scroll: () -> Int): Mod
     return background(DashboardBackground).drawWithCache {
         val frame = Size(size.width, minOf(size.height, 700.dp.toPx()))
         val glow = Brush.radialGradient(
-            colors = listOf(dashboardColor(state).copy(alpha = .20f), Color.Transparent),
+            colors = listOf(accent.copy(alpha = .20f), Color.Transparent),
             center = Offset(frame.width / 2, 0f), radius = frame.width.coerceAtLeast(1f)
         )
         val mode = when (state) {
@@ -73,7 +71,7 @@ internal fun Modifier.dashboardAtmosphere(state: String, scroll: () -> Int): Mod
             else -> -1f
         }
         val atmosphere = if (Build.VERSION.SDK_INT >= 33 && frame.width > 0f && frame.height > 0f)
-            makeDashboardShader(frame, mode) else null
+            makeDashboardShader(frame, mode, accent) else null
         onDrawBehind {
             val shift = scroll().toFloat() * .45f
             if (shift < frame.height) {
@@ -90,10 +88,11 @@ internal fun Modifier.dashboardAtmosphere(state: String, scroll: () -> Int): Mod
 }
 
 @RequiresApi(33)
-private fun makeDashboardShader(frame: Size, state: Float): RuntimeShader? = runCatching {
+private fun makeDashboardShader(frame: Size, state: Float, accent: Color): RuntimeShader? = runCatching {
     RuntimeShader(DashboardShader).apply {
         setFloatUniform("frame", frame.width, frame.height)
         setFloatUniform("mode", state)
+        setFloatUniform("accent", accent.red, accent.green, accent.blue)
         setFloatUniform("time", 20f)
         setFloatUniform("scroll", 0f)
     }
@@ -104,6 +103,7 @@ uniform float2 frame;
 uniform float time;
 uniform float mode;
 uniform float scroll;
+uniform float3 accent;
 
 float grain(float2 p) {
     float2 seed = fract(p * float2(.1031, .11369));
@@ -131,8 +131,8 @@ half4 main(float2 pixel) {
     float energy = field(p * 3.8 + bend * 2.5);
     float top = smoothstep(.04, .94, p.y);
     half3 base = half3(.024, .028, .04);
-    half3 deep = mix(half3(.04, .15, .29), half3(.39, .15, .028), powerOn);
-    half3 bright = mix(half3(.43, .77, .99), half3(1., .66, .25), powerOn);
+    half3 deep = half3(pow(accent, float3(2.2)) * mix(.29, .39, powerOn));
+    half3 bright = half3(accent);
     if (mode < 0.0) {
         deep = half3(.10, .13, .17);
         bright = half3(.49, .54, .65);

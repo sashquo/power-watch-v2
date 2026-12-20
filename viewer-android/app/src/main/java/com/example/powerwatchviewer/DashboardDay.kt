@@ -45,6 +45,15 @@ internal fun dashboardDay(plan: JSONObject, timeline: JSONObject?, device: JSONO
 internal fun DashboardDay.active(period: ChartInterval): Boolean =
     run?.let { period.state == it.state && period.end == it.end && period.start >= it.start } == true
 
+internal data class DashboardDialTick(val at: Long, val hourMark: Boolean, val labelHour: Int?)
+
+internal fun dashboardDialTicks(start: Long, end: Long): List<DashboardDialTick> =
+    generateSequence(start) { it + 10 * 60_000L }.takeWhile { it < end }.map { at ->
+        val local = Instant.ofEpochMilli(at).atZone(Kyiv)
+        val hourMark = local.minute == 0
+        DashboardDialTick(at, hourMark, local.hour.takeIf { hourMark && it % 6 == 0 })
+    }.toList()
+
 internal fun dashboardDuration(milliseconds: Long): String {
     val total = milliseconds / 60_000
     return when {

@@ -22,7 +22,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -40,20 +39,21 @@ internal fun DashboardDial(
 ) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val palette = LocalDashboardPalette.current
+    val ticks = remember(day.start, day.end) { dashboardDialTicks(day.start, day.end) }
     val style = TextStyle(
         color = DashboardMuted, fontFamily = DashboardMono,
         fontSize = (12f / (density.fontScale / 1.25f).coerceAtLeast(1f)).sp
     )
-    val labels = remember(day.date, style, measurer) {
-        listOf(0 to "00", 6 to "06", 12 to "12", 18 to "18").map { (hour, label) ->
-            val at = day.date.atTime(hour, 0).atZone(Kyiv).toInstant().toEpochMilli()
-            hour to (at to measurer.measure(label, style))
+    val labels = remember(ticks, style, measurer) {
+        ticks.mapNotNull { tick ->
+            tick.labelHour?.let { hour -> tick to measurer.measure(hour.toString().padStart(2, '0'), style) }
         }
     }
     val clock = localTime(Instant.ofEpochMilli(day.now).toString())
     BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.1f), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = "Відкрити день", onClick = onDay)
-            .semantics { contentDescription = "Добовий циферблат. Зараз $clock" }) {
+            .semantics { contentDescription = "Добовий циферблат. Зараз $clock. Суцільна дуга — факт, штрихована — графік, сіра — без даних." }) {
             val unit = size.height / 320f
             val radius = 120 * unit
             val origin = center - Offset(radius, radius)
@@ -64,44 +64,41 @@ internal fun DashboardDial(
             }
             drawCircle(DashboardBackground.copy(alpha = .74f), 124 * unit)
             drawCircle(DashboardLine, 124 * unit, style = Stroke(unit))
-            for (index in 0 until 144) {
-                val hour = index % 6 == 0
-                val turn = index / 144f
-                drawLine(DashboardMuted.copy(alpha = if (hour) .75f else .34f),
-                    point(turn, 131 * unit), point(turn, (if (hour) 137 else 134) * unit), unit)
+            for (tick in ticks) {
+                val turn = chartFraction(tick.at, day.start, day.end)
+                drawLine(DashboardMuted.copy(alpha = if (tick.hourMark) .75f else .34f),
+                    point(turn, 131 * unit), point(turn, (if (tick.hourMark) 137 else 134) * unit), unit)
+                if (tick.hourMark) {
+                    drawLine(DashboardMuted.copy(alpha = .66f), point(turn, 108 * unit),
+                        point(turn, (if (tick.labelHour != null) 100 else 105) * unit), unit)
+                }
             }
-            repeat(24) { hour ->
-                val turn = hour / 24f
-                drawLine(DashboardMuted.copy(alpha = .66f), point(turn, 108 * unit),
-                    point(turn, (if (hour % 6 == 0) 100 else 105) * unit), unit)
-            }
+            drawCircle(DashboardMuted.copy(alpha = .15f), radius, style = Stroke(9 * unit))
             fun segment(item: ChartInterval, planned: Boolean) {
                 val start = chartFraction(item.start, day.start, day.end) * 360
                 val span = chartFraction(item.end, day.start, day.end) * 360 - start
                 val gap = if (span < 359.9f) minOf(.28f, span * .09f) else 0f
                 val effect = if (planned) PathEffect.dashPathEffect(floatArrayOf(2.6f * unit, 2.4f * unit)) else null
                 val strength = when {
-                    item.state == "UNKNOWN" -> .31f
-                    planned -> .78f
+                    item.state == "UNKNOWN" -> .68f
                     else -> 1f
                 }
-                drawArc(dashboardColor(item.state).copy(alpha = strength), start - 90 + gap, span - 2 * gap,
+                drawArc(palette.color(item.state).copy(alpha = strength), start - 90 + gap, span - 2 * gap,
                     false, origin, bounds, style = Stroke(9 * unit, pathEffect = effect))
             }
             day.actual.forEach { segment(it, planned = false) }
             day.planned.forEach { segment(it, planned = true) }
-            labels.forEach { (hour, entry) ->
-                val (at, label) = entry
-                val distance = if (hour == 0 || hour == 12) 147 else 148
-                val marker = point(chartFraction(at, day.start, day.end), distance * unit)
+            labels.forEach { (tick, label) ->
+                val distance = if (tick.labelHour == 0 || tick.labelHour == 12) 147 else 148
+                val marker = point(chartFraction(tick.at, day.start, day.end), distance * unit)
                 val x = (marker.x - label.size.width / 2f).coerceIn(0f, (size.width - label.size.width).coerceAtLeast(0f))
                 val y = (marker.y - label.size.height / 2f).coerceIn(0f, (size.height - label.size.height).coerceAtLeast(0f))
                 drawText(label, topLeft = Offset(x, y))
             }
             val current = chartFraction(day.now, day.start, day.end)
-            drawLine(DashboardText, point(current, 104 * unit), point(current, 134 * unit), 2 * unit, StrokeCap.Round)
-            drawCircle(DashboardBackground, 6.5f * unit, point(current, radius))
-            drawCircle(DashboardText, 4.5f * unit, point(current, radius))
+            // Keep the marker clear of the arc so it cannot cover a short outage or gap.
+            drawLine(DashboardText, point(current, 128 * unit), point(current, 138 * unit), 2 * unit, StrokeCap.Round)
+            drawLine(DashboardText, point(current, 105 * unit), point(current, 112 * unit), 2 * unit, StrokeCap.Round)
         }
         val coreWidth = maxWidth * .54f
         Column(
@@ -112,6 +109,31 @@ internal fun DashboardDial(
         ) {
             DashboardCountdown(target, day.now, state, coreWidth.value)
         }
+    }
+    DashboardDialLegend(clock)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DashboardDialLegend(clock: String) {
+    val legend = listOf("Факт" to DashboardText, "Графік" to DashboardText,
+        "Без даних" to dashboardColor("UNKNOWN").copy(alpha = .68f))
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        for ((label, color) in legend) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Canvas(Modifier.size(width = 13.dp, height = 5.dp)) {
+                    val dash = if (label == "Графік") PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx()))
+                        else null
+                    drawLine(color, Offset(0f, center.y), Offset(size.width, center.y), 2.dp.toPx(), pathEffect = dash)
+                }
+                Text(label, color = DashboardMuted, fontFamily = DashboardMono, fontSize = 10.sp)
+            }
+        }
+        Text("Зараз $clock", color = DashboardText, fontFamily = DashboardMono, fontSize = 10.sp)
     }
 }
 

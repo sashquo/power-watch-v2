@@ -93,6 +93,23 @@ class DashboardDayTest {
         }
     }
 
+    @Test fun dialTicksStayAtLocalClockBoundariesOnShortAndLongDays() {
+        for ((dateValue, hours) in listOf("2026-03-29" to 23, "2026-10-25" to 25)) {
+            val day = LocalDate.parse(dateValue)
+            val start = at(0, day = day).toEpochMilli()
+            val end = at(0, day = day.plusDays(1)).toEpochMilli()
+            val ticks = dashboardDialTicks(start, end)
+            assertEquals(hours * 6, ticks.size)
+            assertEquals(hours, ticks.count { it.hourMark })
+            assertTrue(ticks.zipWithNext().all { (a, b) -> b.at - a.at == 10 * 60_000L })
+            val labeled = ticks.filter { it.labelHour != null }
+            assertEquals(listOf(0, 6, 12, 18), labeled.map { it.labelHour })
+            assertEquals(listOf(0, 6, 12, 18).map { at(it, day = day).toEpochMilli() }, labeled.map { it.at })
+            val localHours = ticks.filter { it.hourMark }.map { java.time.Instant.ofEpochMilli(it.at).atZone(Kyiv).hour }
+            assertEquals(if (hours == 23) 0 else 2, localHours.count { it == 3 })
+        }
+    }
+
     @Test fun scheduleLoadingKeepsTheCachedPlanOnlyForItsOwnDate() {
         val s = fixture(11, "POWER_ON")
         val now = at(11).toEpochMilli()
