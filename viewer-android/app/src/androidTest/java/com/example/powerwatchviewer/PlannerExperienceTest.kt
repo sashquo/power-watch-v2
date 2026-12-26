@@ -68,10 +68,21 @@ class PlannerExperienceTest {
             .put("actual_outage_minutes", if (off) (observed - transition) / 60000.0 else 0.0)
             .put("actual_on_minutes", ((if (off) transition else observed) - start) / 60000.0)
             .put("observed_minutes", (observed - start) / 60000.0).put("unknown_minutes", 1)
+        val planHistory = JSONObject().put("group", "TEST").put("days", JSONObject()
+            .put(date.minusDays(1).toString(), JSONObject().put("change", JSONObject()
+                .put("kind", "shifted").put("delta_minutes", 0)))
+            .put(date.toString(), JSONObject()
+                .put("initial", JSONObject().put("date_local", date.toString()).put("day_status", "ScheduleApplies")
+                    .put("planned", JSONArray().put(JSONObject().put("start_utc", iso(start + 3_600_000))
+                        .put("end_utc", iso(start + 3 * 3_600_000)).put("status", "ScheduleApplies")))
+                    .put("fetched_at", iso(start - 60_000)).put("first_publication_fallback", false))
+                .put("change", JSONObject().put("kind", "duration_changed").put("delta_minutes", 90)))
+            .put(date.plusDays(1).toString(), JSONObject().put("change", JSONObject()
+                .put("kind", "duration_changed").put("delta_minutes", -120))))
         return ViewerState(connected = true, group = "TEST", location = "TEST · Локація", deviceId = "TEST",
             status = JSONObject().put("sensor_schedule_group", "TEST").put("devices", JSONArray().put(device)),
             schedule = JSONObject().put("group", "TEST").put("state", "FRESH").put("fetched_at", iso(now)).put("days", days).put("slots", slots),
-            timeline = timeline)
+            timeline = timeline, homePlanHistory = planHistory)
     }
 
     private fun show(width: Int = 393, font: Float = 1f) {
@@ -93,7 +104,7 @@ class PlannerExperienceTest {
         }
     }
 
-    @Test fun oneHomeOpensTheUnifiedHistoryAndReturns() {
+    @Test fun homeKeepsTheApprovedDialAndNoLongerOpensSecondaryScreens() {
         show()
         compose.onNodeWithText("До вимкнення за графіком").assertIsDisplayed()
         compose.onNodeWithText("TEST · Локація").assertDoesNotExist()
@@ -102,46 +113,54 @@ class PlannerExperienceTest {
         compose.onNodeWithText("Аналітика").assertDoesNotExist()
         compose.onNodeWithText("POWER WATCH").assertDoesNotExist()
         compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist()
-        capture("v9-home-on.png")
-        compose.onNodeWithText("Історія").performScrollTo().performClick()
-        compose.onNodeWithText("Статистика").assertExists()
-        compose.onNodeWithText("Зміни графіка").performClick()
-        compose.onNodeWithText("Архів графіка").assertExists()
-        capture("100-history-changes.png")
-        compose.onNodeWithContentDescription("Назад").performClick()
-        compose.onNodeWithText("До вимкнення за графіком").performScrollTo().assertIsDisplayed()
+        capture("after-home.png")
+        compose.onNodeWithText("Історія").assertDoesNotExist()
+        compose.onNodeWithText("Статистика").assertDoesNotExist()
+        compose.onNodeWithText("Архів графіка").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Добовий циферблат", substring = true)
+            .assert(!hasClickAction())
     }
 
-    @Test fun dialOpensTheDayAndTheCalendarKeepsTomorrowAccessible() {
-        show(360)
-        compose.onNodeWithText("Найближчі години").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Добовий циферблат", substring = true).performScrollTo()
-            .performTouchInput { click(androidx.compose.ui.geometry.Offset(center.x, height * .19f)) }
-        compose.onNodeWithText("Сьогодні").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Наступний день").assertIsDisplayed()
-        compose.onNodeWithText("Дані та журнал").assertExists()
+    @Test fun onlyThreeDatesSwitchTheLatestChangeInline() {
+        show()
+        compose.onNodeWithText("Сьогодні").performScrollTo().assertIsSelected()
+        compose.onNodeWithText("Новий графік · Сьогодні").assertExists()
+        compose.onNodeWithText("+1 год 30 хв без світла").assertExists()
+        compose.onNodeWithText("Учора").performClick().assertIsSelected()
+        compose.onNodeWithText("Змінено час відключень").assertExists()
+        compose.onNodeWithText("Завтра").performClick().assertIsSelected()
+        compose.onNodeWithText("−2 год без світла").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Новий графік · Завтра").assertIsDisplayed()
+        compose.onNodeWithText("Зміни графіка").assertExists()
+        compose.onNodeWithText("Архів графіка").assertDoesNotExist()
+        capture("after-changes.png")
     }
 
-    @Test fun outageShowsARealRestorationAndOpensSources() {
+    @Test fun outageShowsARealRestorationWithoutOpeningAnOldSourcesMenu() {
         render(fixture(off = true), 400, 1f)
         compose.onNodeWithText("До відновлення за графіком").assertIsDisplayed()
         compose.onNodeWithText("2 год 12 хв").assertIsDisplayed()
         compose.onNodeWithText("Відновлення").assertExists()
         compose.onNodeWithText("Вимкнення").assertExists()
         compose.onAllNodesWithText("через", substring = true).assertCountEquals(0)
-        capture("v9-home-off.png")
-        compose.onNodeWithText("До відновлення за графіком").performClick()
-        compose.onNodeWithText("Sensor · фактичний стан").assertIsDisplayed()
+        capture("after-home-off.png")
+        compose.onNodeWithText("До відновлення за графіком").assert(!hasClickAction())
+        compose.onNodeWithContentDescription("Джерела та актуальність").assertDoesNotExist()
     }
 
-    @Test fun measuredDayRemainsAccessibleFromTheComparison() {
-        show(430)
+    @Test fun summaryShowsBaselineActualAndBothRemainingDurations() {
+        show()
         compose.onNodeWithText("До вимкнення за графіком").assertIsDisplayed()
+        compose.onNodeWithText("Підсумок дня").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Заплановано відключень").assertExists()
+        compose.onAllNodesWithText("2 год").onFirst().assertExists()
+        compose.onNodeWithText("Фактично без світла").assertExists()
+        compose.onNodeWithText("0 хв").assertExists()
+        compose.onNodeWithText("До кінця дня за графіком").assertExists()
         compose.onNodeWithText("Зі світлом").assertExists()
-        compose.onNodeWithContentDescription("План і факт").performScrollTo().performClick()
-        compose.onNodeWithText("Перебіг дня").performClick()
-        compose.onNode(hasContentDescription("Факт: Світло є", substring = true)).assertExists()
-        capture("100-measured-day.png")
+        compose.onNodeWithText("Без світла").assertExists()
+        compose.onNodeWithText("План і факт").assertDoesNotExist()
+        capture("after-summary.png")
     }
 
     @Test fun narrowLargeFontKeepsPrimaryActionsReachable() {
@@ -149,13 +168,11 @@ class PlannerExperienceTest {
         compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist()
         compose.onNodeWithText("До вимкнення за графіком").assertIsDisplayed()
         compose.onNodeWithText("Вимкнення").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("План і факт").performScrollTo().assertIsDisplayed()
-        capture("v9-totals-320-large.png")
+        compose.onNodeWithText("До кінця дня за графіком").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Без світла").performScrollTo().assertIsDisplayed()
+        capture("after-summary-large.png")
         compose.onNodeWithText("Світло є").performScrollTo().assertIsDisplayed()
-        capture("v9-home-320-large.png")
-        compose.onNodeWithText("Історія").performScrollTo().performClick()
-        compose.onNodeWithText("Статистика").assertExists()
-        capture("100-history-320-large.png")
+        compose.onNodeWithText("Завтра").performScrollTo().performClick().assertIsSelected()
     }
 
     @Test fun homeOffersReconnectOnlyAfterSessionFailure() {

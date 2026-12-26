@@ -33,6 +33,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     private fun changesPath(s: ViewerState)="/v1/changes?from=${s.changesFrom}&to=${s.changesTo}&limit=20"
     private fun stabilityPath(s: ViewerState)="/v1/schedule/stability?from=${LocalDate.parse(today()).minusDays(6)}&to=${today()}&device_id=${s.deviceId}"
     private fun timelinePath(s: ViewerState) = "/v1/timeline?date=${s.selectedDate}&device_id=${s.deviceId}"
+    private fun homeHistoryPath(s: ViewerState) = timelinePath(s) + "&include=home_schedule"
     private fun analyticsPath(s: ViewerState): String {
         val from = LocalDate.parse(today()).minusDays(s.days.toLong()-1)
         return "/v1/analytics?from=$from&to=${today()}&device_id=${s.deviceId}"
@@ -46,10 +47,20 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
         val prefs = repository.cached("/v1/viewer/preferences")
         val revisions=repository.cached("/v1/schedule/revisions?limit=20")
         val schedule=repository.cached("/v1/schedule")
-        val group=repository.cached("/v1/viewer/location")?.optString("group")
-            ?.takeIf {it.isNotBlank()&&it!="null"}?:schedule?.optString("group")?.takeIf {it.isNotBlank()&&it!="null"}?:s.group
+        val cachedLocationGroup = repository.cached("/v1/viewer/location")?.opt("group")
+        val group = if (cachedLocationGroup === JSONObject.NULL) "" else
+            (cachedLocationGroup as? String)?.takeIf { it.isNotBlank() && it != "null" }
+                ?: schedule?.optString("group")?.takeIf { it.isNotBlank() && it != "null" } ?: s.group
+        val currentDate = today()
+        val currentTimeline = repository.cached(homeHistoryPath(selected.copy(selectedDate = currentDate)))
+        val previousTimeline = if (currentTimeline == null)
+            repository.cached(homeHistoryPath(selected.copy(selectedDate = LocalDate.parse(currentDate).minusDays(1).toString())))
+        else null
+        val selectedTimeline = if (selected.selectedDate == currentDate) currentTimeline else repository.cached(homeHistoryPath(selected))
         mutable.update { it.copy(status = status, deviceId = device, schedule = schedule, group = group,
-            timeline = repository.cached(timelinePath(selected)), analytics = repository.cached(analyticsPath(selected)),
+            timeline = selectedTimeline ?: repository.cached(timelinePath(selected)), analytics = repository.cached(analyticsPath(selected)),
+            homePlanHistory = currentTimeline?.optJSONObject("home_plan_history")
+                ?: previousTimeline?.optJSONObject("home_plan_history") ?: selectedTimeline?.optJSONObject("home_plan_history"),
             events = repository.cached("/v1/events?limit=50")?.optJSONArray("events")?.objects() ?: emptyList(),
             revisions=revisions?.optJSONArray("revisions")?.objects()?:emptyList(),revisionCursor=revisions?.optString("next_cursor")?.takeIf { it!="null"&&it.isNotBlank() },
             preferences = preferenceMap(prefs),scheduleThreshold=prefs?.optJSONObject("preferences")?.optInt("schedule_threshold_minutes",10)?:10,
@@ -72,13 +83,19 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
             val schedule = repository.request("/v1/schedule")
             val location = repository.request("/v1/viewer/location")
             val group=location.optString("group").takeIf {it!="null"&&it.isNotBlank()}?:""
-            mutable.update { it.copy(schedule=schedule,group=group,timeline=it.timeline.takeIf {_ -> it.group==group}) }
+            mutable.update { current ->
+                if (current.group == group) current.copy(schedule = schedule)
+                else current.copy(schedule = schedule, group = group, timeline = null, homePlanHistory = null,
+                    changes = emptyList(), revisions = emptyList(), revisionCursor = null, revisionsPaged = false)
+            }
             val snapshot = mutable.value
-            val timeline = repository.request(timelinePath(snapshot))
+            val timeline = repository.request(homeHistoryPath(snapshot))
             mutable.update {
-                if(it.selectedDate==snapshot.selectedDate&&it.deviceId==snapshot.deviceId&&it.group==snapshot.group)
-                    it.copy(timeline=timeline)
-                else it
+                if (it.deviceId != snapshot.deviceId || it.group != snapshot.group) it
+                else it.copy(
+                    timeline = if (it.selectedDate == snapshot.selectedDate) timeline else it.timeline,
+                    homePlanHistory = timeline.optJSONObject("home_plan_history") ?: it.homePlanHistory
+                )
             }
             val prefs = repository.request("/v1/viewer/preferences")
             val analytics = repository.request(analyticsPath(snapshot))
@@ -112,8 +129,12 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     } }
     fun selectDate(date: String) { if(date==mutable.value.selectedDate)return;mutable.update { it.copy(selectedDate = date, timeline = null) }; viewModelScope.launch { restoreTimeline(); sync() } }
     private suspend fun restoreTimeline() = withContext(Dispatchers.IO) {
-        val s=mutable.value; val cached=repository.cached(timelinePath(s));
-        mutable.update { if(it.selectedDate==s.selectedDate&&it.deviceId==s.deviceId) it.copy(timeline=cached) else it }
+        val s=mutable.value
+        val cached = repository.cached(homeHistoryPath(s)) ?: repository.cached(timelinePath(s))
+        mutable.update {
+            if (it.selectedDate != s.selectedDate || it.deviceId != s.deviceId || it.group != s.group) it
+            else it.copy(timeline = cached, homePlanHistory = it.homePlanHistory ?: cached?.optJSONObject("home_plan_history"))
+        }
     }
     fun selectDevice(id: String) {
         settings.edit().putString("device", id).apply()
@@ -169,7 +190,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
         repository.request("/v1/viewer/location","PATCH",JSONObject().put("group",group))
         withContext(Dispatchers.IO) { locationStore.save(group,street,house);repository.selectGroup(group) }
         val history=withContext(Dispatchers.IO){repository.changeHistory()}
-        mutable.update { it.copy(group=group,location=locationStore.label(),timeline=null,analytics=null,previousAnalytics=null,schedule=null,revisions=emptyList(),revisionCursor=null,revisionsPaged=false,addressItems=emptyList(),locationMessage="Збережено",syncedAt=null,changes=history,changeDetail=null,changesCursor=null,stability=null) }
+        mutable.update { it.copy(group=group,location=locationStore.label(),timeline=null,homePlanHistory=null,analytics=null,previousAnalytics=null,schedule=null,revisions=emptyList(),revisionCursor=null,revisionsPaged=false,addressItems=emptyList(),locationMessage="Збережено",syncedAt=null,changes=history,changeDetail=null,changesCursor=null,stability=null) }
     }
     fun moreEvents() { viewModelScope.launch { lock.withLock {
         val cursor=mutable.value.cursor ?: return@withLock

@@ -9,6 +9,7 @@ import {currentSensorState} from './notification-policy.js';
 import {flushPush} from './push.js';
 import {readChanges,readScheduleArchive,stability} from './changes.js';
 import {refreshEnergy,energySnapshot} from './energy.js';
+import { loadHomePlanHistory } from './home-plan-history.js';
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
 function matchesIfNoneMatch(value,etag) {
   if(!value)return false;
@@ -134,9 +135,13 @@ export async function readRoute(request,env,respond=json) {
     total.unplanned_observed_minutes=comparable.length?comparable.reduce((n,d)=>n+d.unplanned_observed_minutes,0):null;
     return respond({api_version:1,timezone:'Europe/Kyiv',device_id:device,from,to,days,totals:total});
   }
-  const date=url.searchParams.get('date')??kyivDate(new Date().toISOString());
+  const now=Date.now(),today=kyivDate(new Date(now).toISOString());
+  const date=url.searchParams.get('date')??today;
   if(!validDate(date))return respond({error:'invalid_date'},422);
-  const timeline=await loadTimeline(env,date,device);
+  const timeline=await loadTimeline(env,date,device,now);
+  if(path==='/v1/timeline'&&url.searchParams.get('include')==='home_schedule') {
+    timeline.home_plan_history=await loadHomePlanHistory(env,today,now);
+  }
   if(path==='/v1/summary') {
     const devices=(await env.DB.prepare('SELECT * FROM device_state ORDER BY device_id LIMIT 20').all()).results;
     timeline.schedule_fresh=timeline.schedule_verified;
