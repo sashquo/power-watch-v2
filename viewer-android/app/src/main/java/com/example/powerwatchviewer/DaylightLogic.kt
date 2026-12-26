@@ -40,9 +40,9 @@ fun daylightTarget(schedule: JSONObject?,device: JSONObject?,day: JSONObject?,no
     val run=currentRun(day,device,now)
     val observed=timestamp(device?.optString("last_observed_at"))?:return null
     val candidate=if(state=="POWER_OFF") {
-        // Keep an unfulfilled restoration boundary across the edge and across later windows.
-        merged.firstOrNull {run!=null&&it.second>run.start&&it.second<=now}
-            ?:merged.firstOrNull {now>=it.first&&now<it.second}
+        // A planned outage ends the preceding window in which power was expected.
+        merged.firstOrNull {now>=it.first&&now<it.second}
+            ?:merged.lastOrNull {run!=null&&it.second>run.start&&it.second<=now}
     } else {
         // A restoration after an outage started does not create a spurious missed-off deadline.
         merged.firstOrNull {run!=null&&run.start<it.first&&now>=it.first&&now<it.second}
@@ -58,7 +58,8 @@ fun daylightTarget(schedule: JSONObject?,device: JSONObject?,day: JSONObject?,no
     }
     val past=now>at
     val confirmed=observed>=at&&run!=null&&run.end>=at
-    return DaylightTarget(at,run?.start, state=="POWER_OFF",past&&confirmed,past&&!confirmed)
+    val from=if(state=="POWER_OFF")maxOf(candidate.first,run?.start?:candidate.first) else run?.start
+    return DaylightTarget(at,from, state=="POWER_OFF",past&&confirmed,past&&!confirmed)
 }
 
 fun signedCountdown(target: DaylightTarget,now: Long): String = when {

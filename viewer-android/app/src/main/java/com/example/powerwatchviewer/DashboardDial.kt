@@ -140,8 +140,8 @@ private fun DashboardDialLegend(clock: String) {
 @Composable
 private fun DashboardCountdown(target: DaylightTarget?, now: Long, state: String, width: Float) {
     val color = dashboardColor(state)
-    val late = target != null && now >= target.at
-    val waiting = late && target?.awaitingSensor == true
+    val late = target?.late == true
+    val waiting = target?.awaitingSensor == true
     val title = when {
         target == null -> "Час за графіком невідомий"
         waiting -> "Чекаємо дані сенсора"
@@ -155,7 +155,7 @@ private fun DashboardCountdown(target: DaylightTarget?, now: Long, state: String
         fontSize = if (compact) 9.sp else 10.sp, lineHeight = if (compact) 13.sp else 16.sp)
     val simple = when {
         target == null -> "—"
-        waiting -> localTime(Instant.ofEpochMilli(target.at).toString())
+        target.awaitingSensor -> localTime(Instant.ofEpochMilli(target.at).toString())
         else -> null
     }
     if (simple != null) {
@@ -164,7 +164,7 @@ private fun DashboardCountdown(target: DaylightTarget?, now: Long, state: String
     }
     checkNotNull(target)
     val duration = abs(target.at - now)
-    val minutes = if (late) duration / 60_000 else (duration + 59_999) / 60_000
+    val minutes = if (late) (duration / 60_000).coerceAtLeast(1) else (duration + 59_999) / 60_000
     val hours = minutes / 60
     val remainder = minutes % 60
     val measurer = rememberTextMeasurer()

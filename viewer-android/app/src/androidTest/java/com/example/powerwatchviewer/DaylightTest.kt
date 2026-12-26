@@ -70,6 +70,18 @@ class DaylightTest {
         compose.onAllNodesWithText("Графік").onLast().assertIsDisplayed();compose.onAllNodesWithText("Факт").onLast().assertIsDisplayed();capture("090-regression-actual-graphic-test.png")
         compose.onNodeWithContentDescription("Точний час і джерела").performClick();compose.onNodeWithText("Кінець ще не підтверджено").assertExists()
     }
+    @Test fun newPlannedOutageReplacesTheOverdueRestorationOnTheMainDial() {
+        val state = scenario()
+        val now = Instant.now()
+        val slot = state.schedule!!.getJSONArray("slots").getJSONObject(1)
+        slot.put("start_utc",now.minusSeconds(30).toString())
+        slot.put("end_utc",now.plusSeconds(30*60).toString())
+        show(state)
+        compose.onNodeWithText("До відновлення за графіком").assertIsDisplayed()
+        compose.onNodeWithText("30 хв").assertExists()
+        compose.onNodeWithText("Затримка").assertDoesNotExist()
+        compose.onNodeWithText("За графіком о",substring=true).assertDoesNotExist()
+    }
     @Test fun unavailableSensorDoesNotClaimOverdueOrCurrentMeasuredInterval() {
         val s=scenario();s.status!!.getJSONArray("devices").getJSONObject(0).put("last_observed_at",Instant.now().minusSeconds(16*60).toString())
         show(s);compose.onNodeWithText("Немає даних").assertExists();compose.onNodeWithText("−1 хв").assertDoesNotExist();compose.onNodeWithText("–зараз",substring=true).assertDoesNotExist();capture("090-regression-unknown-test.png")

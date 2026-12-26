@@ -38,6 +38,42 @@ class DaylightLogicTest {
         val before=at("15:15");val b=daylightTarget(plan(before),device(before),day(before),before)!!
         assertFalse(b.late);assertTrue(b.fraction(before)!! in .9f..1f)
     }
+    @Test fun continuousOutageUsesTheActiveWindowAndRestartsTheDelayAfterItsEnd() {
+        fun targetAt(time: String): DaylightTarget {
+            val now = at(time)
+            return daylightTarget(plan(now),device(now),day(now),now)!!
+        }
+
+        val before = targetAt("18:29")
+        assertEquals(at("15:30"),before.at)
+        assertTrue(before.late)
+
+        val start = targetAt("18:30")
+        assertEquals(at("23:00"),start.at)
+        assertEquals(at("18:30"),start.from)
+        assertEquals(0f,start.fraction(at("18:30"))!!,0.0001f)
+        val during = targetAt("19:00")
+        assertEquals(at("23:00"),during.at)
+        assertFalse(during.late)
+        assertFalse(during.awaitingSensor)
+        assertEquals(1f/9f,during.fraction(at("19:00"))!!,0.0001f)
+
+        val end = targetAt("23:00")
+        assertEquals(at("23:00"),end.at)
+        assertFalse(end.late)
+        val after = targetAt("23:01")
+        assertEquals(at("23:00"),after.at)
+        assertTrue(after.late)
+        assertEquals("−1 хв",signedCountdown(after,at("23:01")))
+    }
+    @Test fun anotherPlannedWindowAlsoClearsTheWaitForSensorAfterTheOldDeadline() {
+        val now = at("18:30")
+        val last = at("18:29")
+        val target = daylightTarget(plan(now),device(last),null,now)!!
+        assertEquals(at("23:00"),target.at)
+        assertFalse(target.late)
+        assertFalse(target.awaitingSensor)
+    }
     @Test fun changedPlanReplacesDeadlineAndEarlyRestorationSkipsActiveOutage() {
         val now=at("15:31");val p=plan(now);p.getJSONArray("slots").getJSONObject(0).put("end_utc",iso(at("16:00")))
         assertFalse(daylightTarget(p,device(now),day(now),now)!!.late)
