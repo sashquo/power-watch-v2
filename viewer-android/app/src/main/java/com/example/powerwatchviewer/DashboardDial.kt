@@ -1,6 +1,7 @@
 package com.example.powerwatchviewer
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,6 +16,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -33,7 +35,7 @@ import kotlin.math.sin
 
 @Composable
 internal fun DashboardDial(
-    day: DashboardDay, state: String, target: DaylightTarget?
+    day: DashboardDay, state: String, target: DaylightTarget?, onDay: () -> Unit, onSources: () -> Unit
 ) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
@@ -50,7 +52,7 @@ internal fun DashboardDial(
     }
     val clock = localTime(Instant.ofEpochMilli(day.now).toString())
     BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.1f), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()
+        Canvas(Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = "Відкрити день", onClick = onDay)
             .semantics { contentDescription = "Добовий циферблат. Зараз $clock. Суцільна дуга — факт, штрихована — графік, сіра — без даних." }) {
             val unit = size.height / 320f
             val radius = 120 * unit
@@ -100,7 +102,8 @@ internal fun DashboardDial(
         }
         val coreWidth = maxWidth * .54f
         Column(
-            Modifier.width(coreWidth).heightIn(min = 66.dp),
+            Modifier.width(coreWidth).heightIn(min = 66.dp)
+                .clickable(role = Role.Button, onClickLabel = "Джерела та актуальність", onClick = onSources),
             verticalArrangement = Arrangement.spacedBy(5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

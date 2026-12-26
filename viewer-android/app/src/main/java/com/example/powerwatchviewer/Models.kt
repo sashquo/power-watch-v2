@@ -46,7 +46,6 @@ fun displayTimeline(data: JSONObject?, now: Long=System.currentTimeMillis()): JS
 data class ViewerState(
     val connected: Boolean = false, val loading: Boolean = false, val error: String? = null,
     val status: JSONObject? = null, val schedule: JSONObject? = null, val timeline: JSONObject? = null,
-    val homePlanHistory: JSONObject? = null,
     val previousAnalytics: JSONObject? = null, val analytics: JSONObject? = null, val events: List<JSONObject> = emptyList(), val cursor: String? = null,
     val eventsPaged: Boolean = false, val revisionsPaged: Boolean = false,
     val revisions: List<JSONObject> = emptyList(), val revisionCursor: String? = null, val preferences: Map<String, Boolean> = emptyMap(),

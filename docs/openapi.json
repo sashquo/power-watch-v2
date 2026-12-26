@@ -678,15 +678,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "include",
-            "in": "query",
-            "description": "Optional Viewer home history for the selected group and the three Kyiv dates around today.",
-            "schema": {
-              "type": "string",
-              "const": "home_schedule"
-            }
           }
         ],
         "responses": {
@@ -4365,92 +4356,6 @@
             ],
             "minimum": 0,
             "description": "Measured time with power, excluding UNKNOWN and future time. Null without measured observations."
-          },
-          "home_plan_history": {
-            "type": "object",
-            "description": "Present when include=home_schedule is requested.",
-            "properties": {
-              "group": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "days": {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "object",
-                  "properties": {
-                    "initial": {
-                      "type": [
-                        "object",
-                        "null"
-                      ],
-                      "properties": {
-                        "date_local": {
-                          "type": "string",
-                          "format": "date"
-                        },
-                        "day_status": {
-                          "enum": [
-                            "ScheduleApplies",
-                            "NoOutages"
-                          ]
-                        },
-                        "planned": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "start_utc": {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              "end_utc": {
-                                "type": "string",
-                                "format": "date-time"
-                              }
-                            }
-                          }
-                        },
-                        "fetched_at": {
-                          "type": "string",
-                          "format": "date-time"
-                        },
-                        "first_publication_fallback": {
-                          "type": "boolean"
-                        }
-                      }
-                    },
-                    "change": {
-                      "type": [
-                        "object",
-                        "null"
-                      ],
-                      "properties": {
-                        "kind": {
-                          "enum": [
-                            "published",
-                            "shifted",
-                            "duration_changed"
-                          ]
-                        },
-                        "delta_minutes": {
-                          "type": [
-                            "number",
-                            "null"
-                          ]
-                        },
-                        "detected_at": {
-                          "type": "string",
-                          "format": "date-time"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
           }
         }
       },
