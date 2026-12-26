@@ -7,6 +7,14 @@ internal data class SensorConfig(val url: String,val token: String) {
     val keyId: String get() = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(12)
     companion object {
         const val DEFAULT_SERVER="https://power-watch.power-watch-worker.workers.dev"
+        fun sameOrigin(previous: String, proposed: String): Boolean {
+            fun origin(url: String): Pair<String, Int>? = runCatching {
+                val uri = URI(url.trim())
+                val host = uri.host ?: return@runCatching null
+                if (uri.scheme != "https") null else host.lowercase() to if (uri.port == -1) 443 else uri.port
+            }.getOrNull()
+            return origin(previous)?.let { it == origin(proposed) } ?: false
+        }
         fun checked(server: String,key: String): SensorConfig {
             val raw=server.trim().trimEnd('/')
             val uri=runCatching { URI(raw) }.getOrNull()

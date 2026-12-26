@@ -7,19 +7,33 @@ internal object Settings {
     private const val NAME = "power_watch_private"
     fun prefs(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     fun url(ctx: Context): String = prefs(ctx).getString("url", "") ?: ""
-    fun token(ctx: Context): String {
+    @Synchronized fun token(ctx: Context): String {
         val vault=Vault(ctx)
         val legacy=prefs(ctx).getString("token",null)
         if(legacy!=null) { vault.put("device",legacy);prefs(ctx).edit().remove("token").commit() }
         return vault.get("device")
     }
-    fun configure(ctx: Context,url: String,token: String,enabled: Boolean=true) {
-        Vault(ctx).put("device",token)
-        check(Settings.token(ctx)==token) { "Keystore не підтвердив збереження ключа" }
-        check(prefs(ctx).edit().putString("url",url).remove("token").putBoolean("enabled",enabled).commit())
+    @Synchronized fun configure(ctx: Context,url: String,token: String,enabled: Boolean=true) {
+        storeConnection(ctx, url, token, enabled)
     }
+    @Synchronized fun saveConnection(ctx: Context, url: String, suppliedKey: String): SensorConfig {
+        val key = if (suppliedKey.isBlank() && SensorConfig.sameOrigin(Settings.url(ctx), url)) token(ctx) else suppliedKey
+        val config = SensorConfig.checked(url, key)
+        storeConnection(ctx, config.url, config.token, null)
+        return config
+    }
+    private fun storeConnection(ctx: Context, url: String, token: String, enabled: Boolean?) {
+        val vault = Vault(ctx)
+        vault.put("device", token)
+        check(vault.get("device") == token) { "Keystore не підтвердив збереження ключа" }
+        val edit = prefs(ctx).edit().putString("url",url).remove("token")
+        if (enabled != null) edit.putBoolean("enabled", enabled)
+        check(edit.commit())
+    }
+    @Synchronized fun connection(ctx: Context): SensorConfig? =
+        runCatching { SensorConfig.checked(url(ctx),token(ctx)) }.getOrNull()
     fun enabled(ctx: Context): Boolean = prefs(ctx).getBoolean("enabled", false)
-    fun id(ctx: Context): String {
+    @Synchronized fun id(ctx: Context): String {
         val p = prefs(ctx)
         val previous = p.getString("device_id", null)
         if (previous != null) return previous
@@ -30,4 +44,9 @@ internal object Settings {
     fun report(ctx: Context): String = prefs(ctx).getString("report", "No events sent") ?: "No events sent"
     fun setReport(ctx: Context, report: String) = prefs(ctx).edit().putString("report", report.take(200)).apply()
     fun captured(ctx: Context,kind: String,time: String) = prefs(ctx).edit().putString("last_capture","$kind · $time").apply()
+    fun capturedReading(ctx: Context, kind: String, time: String, reading: SensorReading) =
+        prefs(ctx).edit().putString("last_capture", "$kind · $time")
+            .putString("last_measured_at", time).putString("last_confirmed", reading.state)
+            .putInt("last_battery_percent", reading.percent).putInt("last_plugged", reading.plugged)
+            .remove("capture_issue").apply()
 }

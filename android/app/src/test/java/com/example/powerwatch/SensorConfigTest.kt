@@ -2,6 +2,12 @@ package com.example.powerwatch
 import org.junit.Test
 import org.junit.Assert.*
 class SensorConfigTest {
+    @Test fun savedKeyCanOnlyBeReusedAtTheSameHttpsOrigin() {
+        assertTrue(SensorConfig.sameOrigin("https://EXAMPLE.test/", "https://example.test:443"))
+        assertFalse(SensorConfig.sameOrigin("https://example.test", "https://other.test"))
+        assertFalse(SensorConfig.sameOrigin("https://example.test", "https://example.test:8443"))
+        assertFalse(SensorConfig.sameOrigin("https://example.test", "http://example.test"))
+    }
     @Test fun importsPrivateFileWithBomAndWindowsLines() {
         val config=SensorConfig.fromFile("\uFEFFPower Watch Sensor\r\nServer URL: ${SensorConfig.DEFAULT_SERVER}\r\n\r\nDEVICE_TOKEN:\r\n${"a".repeat(64)}\r\n")
         assertEquals(SensorConfig.DEFAULT_SERVER,config.url);assertEquals(64,config.token.length);assertEquals(12,config.keyId.length)

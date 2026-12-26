@@ -2,130 +2,299 @@ package com.example.powerwatch
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    private val diagnostics = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private lateinit var urlField: EditText
-    private lateinit var tokenField: EditText
-    private lateinit var statusField: TextView
-    private val refreshHandler=android.os.Handler(android.os.Looper.getMainLooper())
-    private val refreshTick=object: Runnable { override fun run() { refreshStatus();refreshHandler.postDelayed(this,5000) } }
-    private fun refreshStatus() {
-        if(diagnostics.isShutdown)return
-        diagnostics.execute {
-            val p=Settings.prefs(this);val key=Settings.token(this)
-            val active=Settings.enabled(this)&&System.currentTimeMillis()-p.getLong("last_tick",0)<60_000
-            val id=runCatching { SensorConfig.checked(Settings.url(this),key).keyId }.getOrDefault("невірний формат")
-            val queued=Outbox(this).use { it.count() }
-            val report="Sensor 0.2.1 · ${Settings.id(this)}\nМонітор: ${if(active)"працює" else "зупинено / не підтверджено"}\nЖивлення: ${p.getString("last_confirmed","UNKNOWN")}\nЧерга: $queued\nКлюч: ${key.length} символів · ID $id\nПеревірка: ${p.getString("probe_status","ще не виконана")}\nОстання спроба: ${p.getString("last_attempt","ще немає")}\nОстання доставка: ${p.getString("last_sent","ще немає")}\nНадсилання: ${Settings.report(this)}\nОстання подія: ${p.getString("last_capture","ще немає")}"
-            runOnUiThread { if(!isDestroyed)statusField.text=report }
+    private val ui = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
+    private lateinit var screen: SensorScreen
+    private lateinit var network: SensorNetwork
+    private lateinit var outbox: Outbox
+    @Volatile private var configured = false
+    private var visible = false
+    private var refreshing = false
+    private var saving = false
+    @Volatile private var starting = false
+    @Volatile private var manualTappedAt: Instant? = null
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!visible) return
+            refresh()
+            ui.postDelayed(this, 1_000)
         }
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 48, 32, 24)
+        network = SensorNetwork(this)
+        outbox = Outbox(this)
+        val background = android.graphics.Color.rgb(6, 7, 10)
+        if (Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = background
+            window.navigationBarColor = background
         }
-        fun heading(text: String) = root.addView(TextView(this).apply { this.text = text; textSize = 18f })
-        heading("Power Watch Sensor · 0.2.1")
-        heading("Зарядка лише від контрольованої розетки. Потрібен незалежний інтернет.")
-        val url = EditText(this).apply {
-            hint = "https://YOUR-WORKER.workers.dev"
-            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
-            setSingleLine(true)
-            setText(Settings.url(this@MainActivity).ifBlank { SensorConfig.DEFAULT_SERVER })
+        screen = SensorScreen(
+            context = this,
+            serverUrl = Settings.url(this).ifBlank { SensorConfig.DEFAULT_SERVER },
+            onSend = ::sendNow,
+            onMonitor = ::setMonitoring,
+            onSaveConnection = ::saveConnection,
+            onImport = ::chooseConfig,
+            onBatterySettings = {
+                runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }.onFailure { screen.showConnectionMessage("Android не відкрив налаштування батареї.") }
+            }
+        )
+        setContentView(screen)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
         }
-        val token = EditText(this).apply {
-            hint = "DEVICE_TOKEN — 64 символи"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setSingleLine(true)
-            setText(Settings.token(this@MainActivity))
-        }
-        root.addView(url)
-        root.addView(token)
-        val status = TextView(this).apply { text = "ID: ${Settings.id(this@MainActivity)}\nEnabled: ${Settings.enabled(this@MainActivity)}\n${Settings.report(this@MainActivity)}" }
-        urlField=url;tokenField=token;statusField=status
-        root.addView(status)
-        root.addView(Button(this).apply {
-            text="Імпортувати SENSOR_PRIVATE.txt"
-            setOnClickListener { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type="text/plain";addCategory(Intent.CATEGORY_OPENABLE) },201) }
-        })
-        root.addView(Button(this).apply {
-            text="Вставити точну адресу Power Watch"
-            setOnClickListener { url.setText(SensorConfig.DEFAULT_SERVER) }
-        })
-        root.addView(Button(this).apply {
-            text="Зберегти й перевірити з’єднання"
-            setOnClickListener {
-                val config=runCatching { SensorConfig.checked(url.text.toString(),token.text.toString()) }.getOrElse { status.text=it.message;return@setOnClickListener }
-                val enabled=Settings.enabled(this@MainActivity)
-                runCatching { Settings.configure(this@MainActivity,config.url,config.token,enabled) }.onFailure { status.text="Не збережено ключ: ${it.javaClass.simpleName}";return@setOnClickListener }
-                Settings.prefs(this@MainActivity).edit().putString("probe_status","Перевіряємо HTTPS та ключ…").apply()
-                diagnostics.execute {
-                    val stored=SensorConfig(config.url,Settings.token(this@MainActivity))
-                    val result=try { SensorTransport.probe(stored) }catch(error: Exception){SensorTransport.failureMessage(error)}
-                    Settings.prefs(this@MainActivity).edit().putString("probe_status",result).apply()
-                    if(enabled&&result.startsWith("З’єднання працює"))runOnUiThread { if(!isDestroyed)startForegroundService(Intent(this@MainActivity,MonitorService::class.java)) }
-                    refreshStatus()
-                }
-            }
-        })
-        root.addView(Button(this).apply {
-            text = "Зберегти та почати моніторинг"
-            setOnClickListener {
-                val config=runCatching { SensorConfig.checked(url.text.toString(),token.text.toString()) }.getOrElse { status.text=it.message;return@setOnClickListener }
-                runCatching { Settings.configure(this@MainActivity,config.url,config.token) }.onFailure { status.text="Не збережено ключ: ${it.javaClass.simpleName}";return@setOnClickListener }
-                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
-                }
-                startForegroundService(Intent(this@MainActivity, MonitorService::class.java))
-                status.text = "Моніторинг активовано. Перевір постійну нотифікацію."
-            }
-        })
-        root.addView(Button(this).apply {
-            text = "Налаштування роботи без енергозбереження"
-            setOnClickListener { startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-        })
-        root.addView(Button(this).apply {
-            text = "Зупинити моніторинг"
-            setOnClickListener {
-                Settings.prefs(this@MainActivity).edit().putBoolean("enabled",false).apply()
-                stopService(Intent(this@MainActivity,MonitorService::class.java))
-                status.text = "Моніторинг зупинено"
-            }
-        })
-        root.addView(Button(this).apply {
-            text = "Оновити стан"
-            setOnClickListener { refreshStatus() }
-        })
-        setContentView(ScrollView(this).apply { addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT)) })
     }
+
+    override fun onResume() {
+        super.onResume()
+        visible = true
+        io.execute {
+            configured = Settings.connection(this) != null
+            ui.post {
+                if (!visible) return@post
+                if (Settings.enabled(this) && !MonitorService.monitoringActive) startMonitor()
+                refresh()
+            }
+        }
+        ui.post(tick)
+    }
+
+    override fun onPause() {
+        visible = false
+        ui.removeCallbacks(tick)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
+        io.execute { outbox.close() }
+        io.shutdown()
+        super.onDestroy()
+    }
+
+    private fun setMonitoring(enable: Boolean) {
+        if (enable && !configured && Settings.url(this).isBlank()) {
+            screen.showConnection(message = "Спершу збережи адресу та ключ сервера.")
+            return
+        }
+        val preferences = Settings.prefs(this)
+        if (!enable) {
+            preferences.edit().putBoolean("enabled", false).remove("monitor_issue").apply()
+            stopService(Intent(this, MonitorService::class.java))
+        } else {
+            preferences.edit().putBoolean("enabled", true).apply()
+            startMonitor()
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS_REQUEST)
+        }
+        refresh()
+    }
+
+    private fun startMonitor(action: String? = null): Boolean {
+        if (action == null) starting = true
+        return runCatching {
+            startForegroundService(Intent(this, MonitorService::class.java).setAction(action))
+            if (action == null) ui.postDelayed({ starting = false; if (visible) refresh() }, 3_000)
+            true
+        }.getOrElse {
+            starting = false
+            Settings.prefs(this).edit().putString("monitor_issue", "Android не дозволив запустити службу.").apply()
+            false
+        }
+    }
+
+    private fun sendNow() {
+        if (manualTappedAt != null || MonitorService.manualInProgress) return
+        manualTappedAt = Instant.now()
+        val preferences = Settings.prefs(this)
+        if (!startMonitor(MonitorService.SEND_NOW)) {
+            preferences.edit().putString("manual_status", "failed")
+                .putString("manual_message", "Android не дозволив запустити відправку.").apply()
+            manualTappedAt = null
+        }
+        ui.postDelayed({
+            if (!MonitorService.manualInProgress) {
+                manualTappedAt = null
+                refresh()
+            }
+        }, 10_000)
+        refresh()
+    }
+
+    private fun saveConnection(url: String, key: String) {
+        if (saving) return
+        saving = true
+        screen.showConnectionMessage("Зберігаємо налаштування…")
+        io.execute {
+            val input = runCatching { Settings.saveConnection(this, url, key) }
+            val candidate = input.getOrNull()
+            val saved = candidate != null
+            if (saved) configured = true
+            ui.post {
+                if (isDestroyed) return@post
+                if (!saved) {
+                    screen.showConnectionMessage((input.exceptionOrNull() as? IllegalArgumentException)?.message
+                        ?: "Не вдалося зберегти ключ.")
+                    saving = false
+                    return@post
+                }
+                screen.showConnectionMessage("Збережено. Перевіряємо сервер…", saved = true)
+                if (visible && Settings.enabled(this)) startMonitor()
+            }
+            if (saved) {
+                checkNotNull(candidate)
+                val result = runCatching { SensorTransport.probe(candidate) }
+                    .getOrElse { SensorTransport.failureMessage(it as? Exception ?: IllegalStateException()) }
+                Settings.prefs(this).edit().putString("probe_status", result).apply()
+                ui.post {
+                    saving = false
+                    if (!isDestroyed) {
+                        screen.showConnectionMessage(result)
+                        refresh()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun chooseConfig() {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "text/plain"
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }, IMPORT_REQUEST)
+    }
+
     @Deprecated("Android Activity callback")
-    override fun onActivityResult(requestCode: Int,resultCode: Int,data: Intent?) {
-        super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode!=201||resultCode!=RESULT_OK)return
-        val uri=data?.data?:return
-        val config=runCatching {
-            contentResolver.openInputStream(uri).use { input ->
-                require(input!=null);val out=java.io.ByteArrayOutputStream();val buf=ByteArray(1024)
-                while(out.size()<=8192) { val n=input.read(buf,0,minOf(buf.size,8193-out.size()));if(n<0)break;out.write(buf,0,n) }
-                SensorConfig.fromFile(out.toString("UTF-8"))
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data ?: return
+        if (requestCode != IMPORT_REQUEST || resultCode != RESULT_OK) return
+        io.execute {
+            val result = runCatching {
+                val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                    val buffer = ByteArray(8_193)
+                    var size = 0
+                    while (size < buffer.size) {
+                        val read = input.read(buffer, size, buffer.size - size)
+                        if (read <= 0) break
+                        size += read
+                    }
+                    buffer.copyOf(size)
+                } ?: error("Не вдалося відкрити файл.")
+                SensorConfig.fromFile(bytes.toString(Charsets.UTF_8))
             }
-        }.getOrElse { statusField.text=it.message;return }
-        urlField.setText(config.url);tokenField.setText(config.token)
-        statusField.text="Імпортовано налаштування Sensor. ID ключа: ${config.keyId}. Натисніть «Зберегти й перевірити з’єднання»."
+            ui.post {
+                if (isDestroyed) return@post
+                result.onSuccess {
+                    screen.showConnection(it.url, it.token, "Файл прочитано. Збережи, щоб застосувати.")
+                }.onFailure {
+                    screen.showConnection(message = (it as? IllegalArgumentException)?.message
+                        ?: "Не вдалося прочитати файл налаштувань.")
+                }
+            }
+        }
     }
-    override fun onResume() { super.onResume();refreshHandler.post(refreshTick) }
-    override fun onPause() { refreshHandler.removeCallbacks(refreshTick);super.onPause() }
-    override fun onDestroy() { diagnostics.shutdown();super.onDestroy() }
+
+    private fun refresh() {
+        if (refreshing || io.isShutdown || !visible) return
+        refreshing = true
+        io.execute {
+            val preferences = Settings.prefs(this)
+            val active = MonitorService.monitoringActive
+            val enabled = Settings.enabled(this)
+            val reading = sensorReading(this)
+            val lastCapture = preferences.getString("last_measured_at", null)
+                ?: preferences.getString("last_capture", null)?.substringAfter(" · ")
+            val networkStatus = network.snapshot()
+            val power = getSystemService(PowerManager::class.java)
+            val notices = getSystemService(NotificationManager::class.java)
+            val channelBlocked = notices.getNotificationChannel("power_watch")
+                ?.importance == NotificationManager.IMPORTANCE_NONE
+            val lastManual = preferences.getString("manual_status", "")
+            val tappedAt = manualTappedAt
+            val finishedAt = runCatching { Instant.parse(preferences.getString("manual_finished_at", "")) }.getOrNull()
+            val finishedSinceTap = tappedAt != null && finishedAt != null && finishedAt >= tappedAt
+            val waiting = MonitorService.manualInProgress || tappedAt != null && !finishedSinceTap
+            val details = preferences.getString("capture_issue", null) ?: when {
+                waiting && !MonitorService.manualInProgress -> "Готуємо нове спостереження…"
+                lastManual == "sending" && !waiting -> "Відправку було перервано. Перевір чергу."
+                lastManual == "sending" || lastManual == "failed" -> preferences.getString("manual_message", "")
+                lastManual == "queued" && (preferences.getString("manual_finished_at", "").orEmpty() >=
+                    preferences.getString("last_sent", "").orEmpty()) -> preferences.getString("manual_message", "")
+                lastManual == "sent" && finishedSinceTap -> preferences.getString("manual_message", "")
+                else -> preferences.getString("report", "Сервер ще не підтвердив записи.")
+            }
+            val bootAt = timeLabel(preferences.getString("boot_requested_at", null))
+            val boot = when (preferences.getString("boot_status", "")) {
+                "failed" -> "Помилка автозапуску · ${bootAt}"
+                "requested" -> "Спрацьовування ще не підтверджено · ${bootAt}"
+                "running" -> "Автозапуск підтверджено · ${bootAt}"
+                else -> "Ще немає запису про автозапуск"
+            }
+            val state = SensorScreenState(
+                monitoringEnabled = enabled,
+                monitoringActive = active,
+                power = reading?.state ?: "UNKNOWN",
+                batteryPercent = reading?.percent,
+                network = when {
+                    networkStatus.captivePortal -> "${networkStatus.transport.label} · потрібен вхід"
+                    networkStatus.hasRoute && !networkStatus.validated ->
+                        "${networkStatus.transport.label} · інтернет не підтверджено"
+                    else -> networkStatus.transport.label
+                },
+                pending = runCatching { outbox.count().coerceAtMost(Int.MAX_VALUE.toLong()).toInt() }
+                    .getOrNull(),
+                measuredAt = timeLabel(lastCapture),
+                acknowledgedAt = timeLabel(preferences.getString("last_sent", null)),
+                lastAttemptAt = timeLabel(preferences.getString("last_attempt", null)),
+                delivery = details.orEmpty(),
+                sending = waiting,
+                configured = configured,
+                powerSource = reading?.source ?: "—",
+                batteryOptimization = if (power.isIgnoringBatteryOptimizations(packageName)) "Виняток дозволено"
+                    else if (power.isPowerSaveMode) "Енергозбереження увімкнено" else "Звичайний режим Android",
+                notificationAccess = if (notices.areNotificationsEnabled() && !channelBlocked) "Дозволено" else "Вимкнено",
+                bootStatus = boot,
+                monitoringStatus = preferences.getString("monitor_issue", null) ?: if (starting && !active) "Запускається…" else null
+            )
+            ui.post {
+                refreshing = false
+                if (finishedSinceTap && manualTappedAt == tappedAt) manualTappedAt = null
+                if (visible && !isDestroyed) screen.render(state)
+            }
+        }
+    }
+
+    private fun timeLabel(iso: String?): String =
+        iso?.let { runCatching { Instant.parse(it).atZone(DISPLAY_ZONE).format(DISPLAY_TIME) }.getOrNull() } ?: "—"
+
+    private companion object {
+        const val IMPORT_REQUEST = 201
+        const val NOTIFICATIONS_REQUEST = 101
+        val DISPLAY_ZONE: ZoneId = ZoneId.of("Europe/Kyiv")
+        val DISPLAY_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM · HH:mm:ss")
+    }
 }
