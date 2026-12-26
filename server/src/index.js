@@ -11,6 +11,7 @@ import {providerPayload,providerName} from './provider.js';
 import {canonicalPlan} from './change-math.js';
 import {refreshEnergy} from './energy.js';
 import {cancelInvalidPlanned,deliveryAllowed,currentSensorState} from './notification-policy.js';
+import {ecoFlowRoute, runEcoFlowCron} from './ecoflow-service.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
@@ -200,6 +201,9 @@ export default {
     if (path === '/health' && request.method === 'GET') return json({ok:true});
     try {
       if(new URL(request.url).protocol!=='https:' && env.ALLOW_LOCAL_HTTP!=='true') return json({error:'https_required'},400);
+      if (path.startsWith('/v1/ecoflow/') || path.startsWith('/internal/ecoflow/')) {
+        return await ecoFlowRoute(request,env,json,path) ?? json({error:'not_found'},404);
+      }
       const deviceAuth=authorized(request,env);
       const managed=path.startsWith('/v1/viewer/')||path.startsWith('/v1/admin/');
       if(managed) return await viewerRoute(request,env);
@@ -221,6 +225,9 @@ export default {
     } catch (e) { console.error('request_failed',e?.name??'Error'); return json({error:'internal_error'},500); }
   },
   async scheduled(_controller, env) {
-    try { await performCron(env); } catch (e) { console.error('cron_failed',errorText(e)); }
+    await Promise.all([
+      performCron(env).catch(e => console.error('cron_failed',errorText(e))),
+      runEcoFlowCron(env).catch(() => console.error('ecoflow_cron_failed'))
+    ]);
   }
 };

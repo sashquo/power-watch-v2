@@ -2808,6 +2808,1078 @@
           }
         }
       }
+    },
+    "/v1/ecoflow/status": {
+      "get": {
+        "summary": "Station availability, grid and battery state and integration diagnostics",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "const": "delta-3-max"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "const": 1
+                    },
+                    "mode": {
+                      "const": "shadow"
+                    },
+                    "device_id": {
+                      "const": "delta-3-max"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "$ref": "#/components/schemas/EcoFlowState"
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "code": {
+                            "type": "string"
+                          },
+                          "bucket_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "first_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "last_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "occurrences": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "http_status": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, page size or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "EcoFlow disabled or unknown device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Method not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Invalid field mapping",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Paired Viewer session. EcoFlow runs in shadow mode and is disabled by default."
+      }
+    },
+    "/v1/ecoflow/telemetry": {
+      "get": {
+        "summary": "Current normalized metrics and safe field projection",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "const": "delta-3-max"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "const": 1
+                    },
+                    "mode": {
+                      "const": "shadow"
+                    },
+                    "device_id": {
+                      "const": "delta-3-max"
+                    },
+                    "state": {
+                      "$ref": "#/components/schemas/EcoFlowState"
+                    },
+                    "projection_truncated": {
+                      "type": "boolean"
+                    },
+                    "projection_dropped_fields": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "fields": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "value": {
+                            "type": [
+                              "number",
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          "observed_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "received_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "source": {
+                            "enum": [
+                              "rest",
+                              "mqtt"
+                            ]
+                          },
+                          "timestamp_basis": {
+                            "enum": [
+                              "vendor",
+                              "received"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, page size or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "EcoFlow disabled or unknown device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Method not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Invalid field mapping",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Paired Viewer session. EcoFlow runs in shadow mode and is disabled by default."
+      }
+    },
+    "/v1/ecoflow/history": {
+      "get": {
+        "summary": "Cursor-paginated field patches, newest first",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "const": "delta-3-max"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "const": 1
+                    },
+                    "mode": {
+                      "const": "shadow"
+                    },
+                    "device_id": {
+                      "const": "delta-3-max"
+                    },
+                    "from": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "to": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "device_id": {
+                            "const": "delta-3-max"
+                          },
+                          "source": {
+                            "enum": [
+                              "rest",
+                              "mqtt"
+                            ]
+                          },
+                          "timestamp_basis": {
+                            "enum": [
+                              "vendor",
+                              "received"
+                            ]
+                          },
+                          "observed_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "received_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "online": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
+                          "retained": {
+                            "type": "boolean"
+                          },
+                          "fields": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": [
+                                "number",
+                                "boolean",
+                                "null"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, page size or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "EcoFlow disabled or unknown device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Method not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Invalid field mapping",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Paired Viewer session. EcoFlow runs in shadow mode and is disabled by default."
+      }
+    },
+    "/v1/ecoflow/events": {
+      "get": {
+        "summary": "Cursor-paginated shadow state transitions, newest first",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "const": "delta-3-max"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "const": 1
+                    },
+                    "mode": {
+                      "const": "shadow"
+                    },
+                    "device_id": {
+                      "const": "delta-3-max"
+                    },
+                    "from": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "to": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "device_id": {
+                            "const": "delta-3-max"
+                          },
+                          "at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "observed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "kind": {
+                            "enum": [
+                              "grid",
+                              "battery",
+                              "availability"
+                            ]
+                          },
+                          "before_state": {
+                            "type": "string"
+                          },
+                          "after_state": {
+                            "type": "string"
+                          },
+                          "revision": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        }
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, page size or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "EcoFlow disabled or unknown device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Method not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Invalid field mapping",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Paired Viewer session. EcoFlow runs in shadow mode and is disabled by default."
+      }
+    },
+    "/v1/ecoflow/analytics": {
+      "get": {
+        "summary": "Energy, load, discharge and corroborated EcoFlow outages",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "const": "delta-3-max"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "const": 1
+                    },
+                    "mode": {
+                      "const": "shadow"
+                    },
+                    "device_id": {
+                      "const": "delta-3-max"
+                    },
+                    "from": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "to": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "resolution": {
+                      "enum": [
+                        "samples",
+                        "hour"
+                      ]
+                    },
+                    "statistics": {
+                      "$ref": "#/components/schemas/EcoFlowStatistics"
+                    },
+                    "hours": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "to": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "updated_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "statistics": {
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/EcoFlowStatistics"
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "status": {
+                                    "const": "sample_limit"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, page size or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "EcoFlow disabled or unknown device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Method not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Invalid field mapping",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Paired Viewer session. EcoFlow runs in shadow mode and is disabled by default."
+      }
+    },
+    "/v1/ecoflow/autonomy": {
+      "get": {
+        "summary": "Station estimate and optional verified same-group restoration forecast",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "const": "delta-3-max"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "api_version": {
+                      "const": 1
+                    },
+                    "mode": {
+                      "const": "shadow"
+                    },
+                    "device_id": {
+                      "const": "delta-3-max"
+                    },
+                    "history_truncated": {
+                      "type": "boolean"
+                    },
+                    "estimate": {
+                      "type": "object",
+                      "properties": {
+                        "measured_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "planned_restoration_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "soc_pct": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "load_w": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "usable_battery_wh": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "estimated_minutes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "reserve_pct": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "recent_soc_pct_per_hour": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "charging_eta_minutes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "required_minutes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "projected_soc_pct": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "margin_minutes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "deficit_minutes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "surplus_minutes": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "estimate_basis": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "capacity_basis": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "quality": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, page size or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "EcoFlow disabled or unknown device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Method not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Invalid field mapping",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Paired Viewer session. EcoFlow runs in shadow mode and is disabled by default."
+      }
     }
   },
   "components": {
@@ -3888,6 +4960,383 @@
           "metrics",
           "status_inference"
         ]
+      },
+      "EcoFlowState": {
+        "type": "object",
+        "properties": {
+          "observed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "availability": {
+            "enum": [
+              "DEVICE_UNKNOWN",
+              "DEVICE_ONLINE",
+              "DEVICE_OFFLINE"
+            ]
+          },
+          "grid": {
+            "enum": [
+              "GRID_UNKNOWN",
+              "GRID_ON",
+              "GRID_OFF"
+            ]
+          },
+          "battery": {
+            "enum": [
+              "BATTERY_UNKNOWN",
+              "BATTERY_CHARGING",
+              "BATTERY_DISCHARGING",
+              "BATTERY_IDLE"
+            ]
+          },
+          "metrics": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "number",
+                "boolean",
+                "string",
+                "array",
+                "null"
+              ]
+            }
+          },
+          "quality": {
+            "type": "object",
+            "properties": {
+              "fresh": {
+                "type": "boolean"
+              },
+              "metric_times": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "metric_sources": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "enum": [
+                        "rest",
+                        "mqtt"
+                      ]
+                    }
+                  }
+                }
+              },
+              "grid_evidence": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "type": "string"
+                      },
+                      "observed_at": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "source": {
+                        "enum": [
+                          "rest",
+                          "mqtt"
+                        ]
+                      },
+                      "basis": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              },
+              "battery_evidence": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "field_mapping_evidence": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "EcoFlowStatistics": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "energy_wh": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "energy_kwh": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "load": {
+            "type": "object",
+            "properties": {
+              "average_w": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "peak_w": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "coverage_seconds": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          },
+          "input": {
+            "type": "object",
+            "properties": {
+              "average_w": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "peak_w": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "coverage_seconds": {
+                "type": "number",
+                "minimum": 0
+              },
+              "energy_wh": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            }
+          },
+          "discharge": {
+            "type": "object",
+            "properties": {
+              "average_w": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "charge_w": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "energy_wh": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "charge_energy_wh": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "coverage_seconds": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "discharging_seconds": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "charging_seconds": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "soc_pct_per_hour": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "soc_coverage_seconds": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "soc_net_decline_pct": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            }
+          },
+          "outages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "start_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "last_off_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "end_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "grid_returned_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "confirmed_through_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "confirmed_seconds": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "energy_wh": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "average_load_w": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "peak_load_w": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "load_coverage_seconds": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "battery_soc_start_pct": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "battery_soc_end_pct": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "onset_confirmed": {
+                  "type": "boolean"
+                },
+                "continues_from_before_range": {
+                  "type": "boolean"
+                },
+                "end_reason": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "coverage_hours": {
+            "type": "object",
+            "properties": {
+              "available": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unavailable": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
       }
     }
   }

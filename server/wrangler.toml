@@ -7,6 +7,8 @@ compatibility_date = "2026-09-01"
 crons = ["* * * * *"]
 
 [vars]
+ECOFLOW_ENABLED = "false"
+ECOFLOW_AC_IS_GRID = "false"
 # Verified privately against official DTEK and the YASNO address service, 2026-10-12.
 YASNO_REGION_ID = "25"
 YASNO_DSO_ID = "902"
