@@ -105,7 +105,11 @@ fun graphicDay(day: JSONObject): JSONObject {
     val date=LocalDate.parse(day.getString("date_local"))
     return JSONObject(day.toString()).put("start",day.optString("start").takeIf {timestamp(it)!=null}?:date.atStartOfDay(Kyiv).toInstant().toString()).put("end",day.optString("end").takeIf {timestamp(it)!=null}?:date.plusDays(1).atStartOfDay(Kyiv).toInstant().toString())
 }
-@Composable fun TimelineStrip(label: String,intervals: List<ChartInterval>,from: Long,to: Long,changed: List<AgendaPeriod> = emptyList(),height: androidx.compose.ui.unit.Dp = 30.dp, dashboard: Boolean = false, showLabel: Boolean = true) {
+@Composable fun TimelineStrip(
+    label: String, intervals: List<ChartInterval>, from: Long, to: Long,
+    changed: List<AgendaPeriod> = emptyList(), height: androidx.compose.ui.unit.Dp = 30.dp,
+    dashboard: Boolean = false, showLabel: Boolean = true, highlightOutagesOnly: Boolean = false
+) {
     val date=Instant.ofEpochMilli(from).atZone(Kyiv).toLocalDate().toString()
     val colors = if (dashboard) {
         mapOf("POWER_ON" to dashboardColor("POWER_ON"), "POWER_OFF" to dashboardColor("POWER_OFF"),
@@ -121,6 +125,7 @@ fun graphicDay(day: JSONObject): JSONObject {
         Canvas(Modifier.weight(1f).height(height).clip(RoundedCornerShape(3.dp)).semantics {contentDescription="$label: "+intervals.filter {it.end>from&&it.start<to}.joinToString {"${powerLabel(it.state)} ${intervalClock(Instant.ofEpochMilli(maxOf(it.start,from)).toString(),date)}–${intervalClock(Instant.ofEpochMilli(minOf(it.end,to)).toString(),date)}"}}) {
             drawRect(track)
             intervals.forEach {p->
+                if (highlightOutagesOnly && p.state == "POWER_ON") return@forEach
                 val a=maxOf(p.start,from);val b=minOf(p.end,to)
                 if(b>a){val left=chartFraction(a,from,to)*size.width;val width=(chartFraction(b,from,to)*size.width-left)
                     if(label!="Факт")paintHatch(colors.getOrElse(p.state) { colors.getValue("UNKNOWN") },left,0f,width,size.height)
@@ -138,21 +143,30 @@ fun graphicDay(day: JSONObject): JSONObject {
         }
     }
 }
-@Composable fun GraphicAxis(from: Long,to: Long, dashboard: Boolean = false, showTrackLabel: Boolean = true) {
+@Composable fun GraphicAxis(
+    from: Long, to: Long, dashboard: Boolean = false, showTrackLabel: Boolean = true, compactDay: Boolean = false
+) {
     val indent = if (showTrackLabel) 44.dp * LocalDensity.current.fontScale + 8.dp else 0.dp
-    DayAxis(from,to,Modifier.padding(start=indent), dashboard)
+    DayAxis(from,to,Modifier.padding(start=indent), dashboard, compactDay)
 }
 
-@Composable private fun DayAxis(from: Long,to: Long,modifier: Modifier=Modifier, dashboard: Boolean = false) {
+@Composable private fun DayAxis(
+    from: Long, to: Long, modifier: Modifier = Modifier, dashboard: Boolean = false, compactDay: Boolean = false
+) {
     val density=LocalDensity.current
     val measurer=rememberTextMeasurer()
     val style=if (dashboard) MaterialTheme.typography.labelSmall.copy(
         fontFamily = DashboardMono, fontSize = 10.sp, color = DashboardMuted
     ) else MaterialTheme.typography.labelSmall.copy(fontSize=10.5.sp,color=Muted)
     val first=localTime(Instant.ofEpochMilli(from).toString())
-    Canvas(modifier.fillMaxWidth().height(20.dp*density.fontScale)) {
-        val ticks=timelineTicks(from,to,size.width/density.density,density.fontScale).map {
-            if(it.at==from&&first.takeLast(2)!="00")it.copy(label=first) else it
+    Canvas(modifier.fillMaxWidth().height((if (compactDay) 15.dp else 20.dp) * density.fontScale)) {
+        val ticks = if (compactDay) {
+            val noon = Instant.ofEpochMilli(from).atZone(Kyiv).toLocalDate()
+                .atTime(12, 0).atZone(Kyiv).toInstant().toEpochMilli()
+            listOf(AxisTick(from, "0"), AxisTick(noon, "12"), AxisTick(to, "24"))
+        } else timelineTicks(from,to,size.width/density.density,density.fontScale).map {
+            val tick = if (it.at==from&&first.takeLast(2)!="00") it.copy(label=first) else it
+            if (dashboard) tick.copy(label = compactScheduleHour(tick.label)) else tick
         }
         val labels=placeAxisLabels(ticks,from,to,size.width){measurer.measure(it,style).size.width.toFloat()}
         labels.forEach {drawText(measurer.measure(it.text,style),topLeft=Offset(it.x,2.dp.toPx()))}
@@ -281,9 +295,11 @@ internal fun ScheduleChangeTracks(
 ) {
     val (from, to) = graphic.bounds(fullDay)
     val height = if (dashboard) 18.dp else 30.dp
-    if (graphic.before.isNotEmpty()) TimelineStrip("Було", graphic.before, from, to, graphic.changed, height, dashboard)
+    if (graphic.before.isNotEmpty()) TimelineStrip("Було", graphic.before, from, to, graphic.changed, height, dashboard,
+        highlightOutagesOnly = dashboard)
     else if (!firstPublication && !dashboard) Text("Було · —", style = MaterialTheme.typography.labelSmall, color = Muted)
-    if (graphic.after.isNotEmpty()) TimelineStrip("Стало", graphic.after, from, to, graphic.changed, height, dashboard)
+    if (graphic.after.isNotEmpty()) TimelineStrip("Стало", graphic.after, from, to, graphic.changed, height, dashboard,
+        highlightOutagesOnly = dashboard)
     else if (!dashboard) Text("Стало · —", style = MaterialTheme.typography.labelSmall, color = Muted)
     if (graphic.before.isNotEmpty() || graphic.after.isNotEmpty()) GraphicAxis(from, to, dashboard)
 }

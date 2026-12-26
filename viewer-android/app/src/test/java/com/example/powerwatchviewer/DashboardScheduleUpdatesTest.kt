@@ -64,12 +64,14 @@ class DashboardScheduleUpdatesTest {
         assertEquals("yesterday-update", dashboardScheduleUpdates(listOf(previous), "38.1", 10, today).single().id)
     }
 
-    @Test fun exactOutageLabelsPreserveHalfHoursAndMidnight() {
-        val minutes = listOf(450 to 690, 1380 to 1440)
+    @Test fun outageLabelsShortenWholeHoursAndPreserveExactTimes() {
+        val minutes = listOf(30 to 65, 180 to 360, 450 to 690, 1380 to 1440)
         val start = today.atStartOfDay(Kyiv).toInstant().toEpochMilli()
         val bounds = minutes.map { (from, to) -> (start + from * 60_000L) to (start + to * 60_000L) }
 
-        assertEquals(listOf("07:30–11:30", "23:00–24:00"), scheduleWindowLabels(today, bounds))
+        val labels = scheduleWindowLabels(today, bounds)
+        assertEquals(listOf("0:30–1:05", "3–6", "7:30–11:30", "23–24"), labels.map { it.compact })
+        assertEquals(listOf("00:30–01:05", "03:00–06:00", "07:30–11:30", "23:00–24:00"), labels.map { it.full })
     }
 
     @Test fun adjacentAffectedSegmentsAreNotRepeated() {
@@ -77,7 +79,7 @@ class DashboardScheduleUpdatesTest {
         val split = start + 30 * 60_000L
         val bounds = listOf(start to split, split to (start + 90 * 60_000L))
 
-        assertEquals(listOf("00:00–01:30"), scheduleWindowLabels(today, bounds))
+        assertEquals(listOf(ScheduleWindowLabel("0–1:30", "00:00–01:30")), scheduleWindowLabels(today, bounds))
     }
 
     @Test fun repeatedAndUnconfirmedVersionsDoNotReplaceARealMoveWithUnchangedDuration() {

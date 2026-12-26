@@ -86,7 +86,7 @@ class MockupTest {
         show(s.copy(changes=s.changes.filter {it.optString("id")=="TEST-published"}))
         compose.onNodeWithText("Графік").performScrollTo().assertIsDisplayed()
         compose.onAllNodesWithText("Завтра").onLast().performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("01:00–03:00").assertExists()
+        compose.onNodeWithText("1–3").assertExists()
         compose.onNodeWithText("Зміни графіка").assertDoesNotExist()
         compose.onNodeWithText("Стало").assertDoesNotExist()
         capture("dashboard-first-publication-test.png")

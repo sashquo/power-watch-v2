@@ -195,6 +195,11 @@ class PlannerExperienceTest {
             slots.put(JSONObject().put("date_local", planDate.toString()).put("status", "ScheduleApplies")
                 .put("start_utc", midnight.plusSeconds((if (offset == 0L) 450 else 540) * 60L).toString())
                 .put("end_utc", midnight.plusSeconds((if (offset == 0L) 690 else 720) * 60L).toString()))
+            if (offset == 0L) {
+                slots.put(JSONObject().put("date_local", planDate.toString()).put("status", "ScheduleApplies")
+                    .put("start_utc", midnight.plusSeconds(3 * 3600L).toString())
+                    .put("end_utc", midnight.plusSeconds(6 * 3600L).toString()))
+            }
         }
         base.schedule!!.put("days", days).put("slots", slots)
         var updates by androidx.compose.runtime.mutableStateOf(listOf(
@@ -211,12 +216,14 @@ class PlannerExperienceTest {
         compose.onNodeWithText("Вчора").assertDoesNotExist()
         compose.onNodeWithText("Стало").assertDoesNotExist()
         compose.onNodeWithText("Усі").assertDoesNotExist()
-        compose.onNodeWithText("09:00–12:00").performScrollTo().assertIsDisplayed()
-        val todayHours = compose.onNodeWithText("07:30–11:30").assertIsDisplayed().fetchSemanticsNode()
+        compose.onNodeWithText("9–12").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("3–6").assertIsDisplayed()
+        val todayHours = compose.onNode(hasText("7:30–11:30") and hasContentDescription("07:30–11:30"))
+            .assertIsDisplayed().fetchSemanticsNode()
         val todayTrack = compose.onNodeWithContentDescription("Сьогодні: ", substring = true)
             .assertIsDisplayed().fetchSemanticsNode()
         org.junit.Assert.assertTrue(todayHours.positionInRoot.y < todayTrack.positionInRoot.y)
-        capture("viewer145-schedule.png")
+        capture("viewer146-schedule.png")
 
         compose.runOnIdle { updates = listOf(edit(date, 30, time), edit(date.plusDays(1), null, time.minusSeconds(60))) }
         compose.onNodeWithContentDescription("Більше без світла").assertExists()
@@ -228,7 +235,7 @@ class PlannerExperienceTest {
         compose.onNodeWithContentDescription("Менше без світла").assertExists()
         compose.onNodeWithText("−45 хв").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Дані сенсора").assertExists()
-        capture("viewer145-revisions.png")
+        capture("viewer146-revisions.png")
     }
 
     @Test fun homeOffersReconnectOnlyAfterSessionFailure() {

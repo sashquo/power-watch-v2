@@ -85,7 +85,7 @@ class DaylightTest {
         val d=JSONObject().put("date_local",date.toString()).put("comparable",true).put("delta_minutes",30).put("before",JSONObject().put("status","ScheduleApplies").put("slots",before)).put("after",JSONObject().put("status","ScheduleApplies").put("slots",after)).put("changes",JSONArray().put(JSONObject().put("type","shift").put("start_delta_minutes",-30).put("duration_delta_minutes",30).put("before",before).put("after",after)))
         val c=JSONObject().put("id","TEST-080").put("source","TEST").put("detected_at",Instant.now().toString()).put("days",JSONArray().put(d))
         show(scenario().copy(changes=listOf(c)),width=480)
-        compose.onNodeWithText("18:30–19:00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("18:30–19").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("+30 хв").assertExists()
         compose.onNodeWithText("Нові години",substring=true).assertDoesNotExist()
         compose.onNodeWithText("Стало").performScrollTo().assertIsDisplayed()

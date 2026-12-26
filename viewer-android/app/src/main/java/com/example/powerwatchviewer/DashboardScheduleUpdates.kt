@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
@@ -50,7 +51,9 @@ internal fun dashboardPublishedDays(plans: List<JSONObject>, today: LocalDate): 
         DashboardPublishedDay(date, intervals, intervals.isNotEmpty() && plan?.optBoolean("schedule_verified") != true, status)
     }
 
-internal fun scheduleWindowLabels(date: LocalDate, bounds: List<Pair<Long, Long>>): List<String> {
+internal data class ScheduleWindowLabel(val compact: String, val full: String)
+
+internal fun scheduleWindowLabels(date: LocalDate, bounds: List<Pair<Long, Long>>): List<ScheduleWindowLabel> {
     val merged = mutableListOf<Pair<Long, Long>>()
     for ((start, end) in bounds.sortedBy { it.first }) {
         val last = merged.lastOrNull()
@@ -61,9 +64,12 @@ internal fun scheduleWindowLabels(date: LocalDate, bounds: List<Pair<Long, Long>
     return merged.map { (start, end) ->
         val from = intervalClock(Instant.ofEpochMilli(start).toString(), date.toString())
         val to = intervalClock(Instant.ofEpochMilli(end).toString(), date.toString())
-        "$from–$to"
+        ScheduleWindowLabel("${compactScheduleHour(from)}–${compactScheduleHour(to)}", "$from–$to")
     }
 }
+
+internal fun compactScheduleHour(clock: String): String =
+    if (clock.length == 5 && clock[2] == ':') clock.removeSuffix(":00").removePrefix("0") else clock
 
 internal fun dashboardScheduleUpdates(
     changes: List<JSONObject>, group: String, threshold: Int, today: LocalDate
@@ -124,20 +130,22 @@ internal fun DashboardPublishedSchedule(day: DashboardPublishedDay, today: Local
                 Text("Збережений графік", color = DashboardMuted, fontFamily = DashboardMono, fontSize = 10.sp)
             }
         }
-        if (day.intervals.isEmpty()) {
-            val message = when (day.status) {
-                "EmergencyShutdowns" -> "Екстрені відключення"
-                "WaitingForSchedule" -> "Ще не опублікували"
-                else -> "Графіка поки немає"
-            }
-            Text(message, color = DashboardMuted, fontFamily = DashboardMono, fontSize = 10.sp)
-        } else {
+        val outages = day.intervals.filter { it.state == "POWER_OFF" }.map { it.start to it.end }
+        if (outages.isNotEmpty()) {
             val start = day.date.atStartOfDay(Kyiv).toInstant().toEpochMilli()
             val end = day.date.plusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli()
-            val outages = day.intervals.filter { it.state == "POWER_OFF" }.map { it.start to it.end }
-            ScheduleExactWindows(scheduleWindowLabels(day.date, outages), "Планові відключення", "POWER_OFF")
-            TimelineStrip(dateLabel, day.intervals, start, end, height = 18.dp, dashboard = true, showLabel = false)
-            GraphicAxis(start, end, dashboard = true, showTrackLabel = false)
+            ScheduleExactWindows(scheduleWindowLabels(day.date, outages), "Планові відключення", showOutageIcon = true)
+            TimelineStrip(dateLabel, day.intervals, start, end, height = 12.dp, dashboard = true, showLabel = false,
+                highlightOutagesOnly = true)
+            GraphicAxis(start, end, dashboard = true, showTrackLabel = false, compactDay = true)
+        } else {
+            val message = when {
+                day.intervals.isNotEmpty() -> "Без відключень"
+                day.status == "EmergencyShutdowns" -> "Екстрені відключення"
+                day.status == "WaitingForSchedule" -> "Ще не опублікували"
+                else -> "Графіка поки немає"
+            }
+            Text(message, color = DashboardMuted, fontFamily = DashboardMono, fontSize = 11.sp)
         }
     }
 }
@@ -163,21 +171,24 @@ private fun DashboardScheduleRevision(update: DashboardScheduleUpdate, today: Lo
             }
         }
         val affected = update.graphic.changed.map { it.start to it.end }
-        ScheduleExactWindows(scheduleWindowLabels(update.date, affected), "Змінені години", "UNKNOWN")
+        ScheduleExactWindows(scheduleWindowLabels(update.date, affected), "Змінені години")
         ScheduleChangeTracks(update.graphic, fullDay = false, firstPublication = false, dashboard = true)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ScheduleExactWindows(windows: List<String>, label: String, powerState: String) {
+private fun ScheduleExactWindows(windows: List<ScheduleWindowLabel>, label: String, showOutageIcon: Boolean = false) {
     if (windows.isEmpty()) return
-    val color = dashboardColor(powerState)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.padding(bottom = 3.dp).semantics { contentDescription = label }) {
-        if (powerState == "POWER_OFF") DashboardPowerIcon(powerState, color, Modifier.size(13.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            for (window in windows) Text(window, color = color, fontFamily = DashboardMono, fontSize = 12.sp, maxLines = 1)
+        if (showOutageIcon) DashboardPowerIcon("POWER_OFF", dashboardColor("POWER_OFF"), Modifier.size(13.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (window in windows) {
+                Text(window.compact, Modifier.semantics { contentDescription = window.full },
+                    color = DashboardText, fontFamily = DashboardMono, fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
         }
     }
 }
