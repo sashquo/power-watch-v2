@@ -38,21 +38,27 @@ class DashboardPaletteTest {
             )
             compose.setContent { key(instance.intValue) { ViewerScreen(state, null) } }
 
-            val amber = compose.onNodeWithContentDescription("Бурштин і лід")
+            val ice = compose.onNodeWithContentDescription("Лід і бурштин")
             val mint = compose.onNodeWithContentDescription("Мʼята й корал")
-            amber.performScrollTo().assertIsDisplayed().assertIsSelected()
+            ice.performScrollTo().assertIsDisplayed().assertIsSelected()
             mint.assertIsNotSelected()
-            for (name in listOf("Лимон і лаванда", "Персик і нефрит", "Троянда й сапфір")) {
-                compose.onNodeWithContentDescription(name).assertIsDisplayed().assertIsNotSelected()
+            for ((name, storedKey) in listOf(
+                "Лимон і малина" to "lemon_lavender",
+                "Нефрит і персик" to "peach_jade",
+                "Сапфір і троянда" to "rose_sapphire"
+            )) {
+                val swatch = compose.onNodeWithContentDescription(name)
+                swatch.assertIsDisplayed().assertIsNotSelected().performClick().assertIsSelected()
+                assertEquals(storedKey, preferences.getString(preferenceKey, null))
             }
 
             mint.performClick().assertIsSelected()
-            amber.assertIsNotSelected()
+            ice.assertIsNotSelected()
             assertEquals("mint_coral", preferences.getString(preferenceKey, null))
 
             compose.runOnIdle { instance.intValue++ }
             mint.performScrollTo().assertIsDisplayed().assertIsSelected()
-            amber.assertIsNotSelected()
+            ice.assertIsNotSelected()
         } finally {
             preferences.edit().putString(preferenceKey, previous).commit()
         }

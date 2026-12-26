@@ -62,7 +62,7 @@ class MockupTest {
         compose.onNodeWithText("До відновлення за графіком").assertExists()
         compose.onNodeWithText("Світла немає").assertIsDisplayed()
         compose.onNodeWithText("Підсумок дня").assertExists()
-        compose.onNodeWithText("Зміни графіка").assertExists()
+        compose.onNodeWithText("Новий графік").assertExists()
         compose.onAllNodesWithContentDescription("Факт: Світла немає",substring=true).onFirst().assertExists()
         capture("091-main-393-test.png")
         compose.onNodeWithText("Історія").performScrollTo().performClick()
@@ -81,11 +81,11 @@ class MockupTest {
         compose.onNodeWithContentDescription("Джерела зміни").assertDoesNotExist()
         compose.onNodeWithText("Архів графіка").assertDoesNotExist()
     }
-    @Test fun firstPublicationHasItsOwnExplanationAndOnlyTheNewPlan() {
+    @Test fun firstPublicationShowsOnlyTheNewPlan() {
         val s=fixture()
         show(s.copy(changes=s.changes.filter {it.optString("id")=="TEST-published"}),"changes")
         compose.onNodeWithContentDescription("Деталі зміни").performClick()
-        compose.onNodeWithText("Перший графік на цей день").assertIsDisplayed()
+        compose.onNodeWithText("Перший графік на цей день").assertDoesNotExist()
         compose.onNodeWithText("Стало").assertExists()
         compose.onNodeWithText("Було",substring=true).assertDoesNotExist()
         capture("091-first-publication-test.png")

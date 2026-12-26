@@ -140,12 +140,15 @@ class PlannerExperienceTest {
         compose.onNodeWithText("Дані сенсора").assertExists()
         compose.onNodeWithText("Зі світлом").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Без світла").assertExists()
-        compose.onAllNodesWithText("Факт ·", substring = true).assertCountEquals(2)
-        compose.onAllNodesWithText("Ще ·", substring = true).assertCountEquals(2)
-        compose.onNodeWithText("Ще · 2 год").assertExists()
+        compose.onAllNodesWithText("Було").assertCountEquals(2)
+        compose.onAllNodesWithText("Ще").assertCountEquals(2)
+        compose.onAllNodesWithText("2 год").assertCountEquals(2)
         compose.onNodeWithContentDescription("Відкрити план і факт").assertDoesNotExist()
-        compose.onNodeWithText("Разом за добу", substring = true).performScrollTo().assertIsDisplayed()
-        capture("viewer143-totals.png")
+        compose.onNodeWithText("Разом за добу", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Без даних сенсора", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Доба ·", substring = true).assertDoesNotExist()
+        compose.onAllNodesWithText("Ще").onLast().performScrollTo().assertIsDisplayed()
+        capture("viewer144-totals.png")
     }
 
     @Test fun narrowLargeFontKeepsPrimaryActionsReachable() {
@@ -154,9 +157,8 @@ class PlannerExperienceTest {
         compose.onNodeWithText("До вимкнення за графіком").assertIsDisplayed()
         compose.onNodeWithText("Вимкнення").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Підсумок дня").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Ще · 2 год").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Разом за добу", substring = true).performScrollTo().assertIsDisplayed()
-        capture("viewer143-totals-large.png")
+        compose.onAllNodesWithText("Ще").onLast().performScrollTo().assertIsDisplayed()
+        capture("viewer144-totals-large.png")
         compose.onNodeWithText("Світло є").performScrollTo().assertIsDisplayed()
         capture("v9-home-320-large.png")
         compose.onNodeWithText("Історія").performScrollTo().performClick()
@@ -166,34 +168,51 @@ class PlannerExperienceTest {
 
     @Test fun scheduleChangeCardsDistinguishFirstPublicationIncreaseAndDecrease() {
         val time = Instant.now()
-        val date = time.atZone(Kyiv).toLocalDate().toString()
-        fun edit(delta: Int?, at: Instant): JSONObject {
-            val day = JSONObject().put("date_local", date)
+        val date = time.atZone(Kyiv).toLocalDate()
+        fun edit(date: LocalDate, delta: Int?, at: Instant): JSONObject {
+            fun snapshot(startMinute: Int): JSONObject {
+                val start = date.atStartOfDay(Kyiv).toInstant()
+                return JSONObject().put("status", "ScheduleApplies").put("slots", JSONArray().put(JSONObject()
+                    .put("start_utc", start.plusSeconds(startMinute * 60L).toString())
+                    .put("end_utc", start.plusSeconds(23 * 3600L).toString())))
+            }
+            val day = JSONObject().put("date_local", date.toString())
+                .put("after", snapshot(19 * 60 - (delta ?: 0)))
             val item = JSONObject().put("type", if (delta == null) "published" else "shift")
             if (delta != null) {
-                day.put("comparable", true).put("delta_minutes", delta)
+                day.put("before", snapshot(19 * 60)).put("comparable", true).put("delta_minutes", delta)
                 item.put("duration_delta_minutes", delta)
             }
             return JSONObject().put("id", "TEST-${at.toEpochMilli()}").put("group", "TEST")
                 .put("detected_at", at.toString()).put("days", JSONArray().put(day.put("changes", JSONArray().put(item))))
         }
         val base = fixture()
-        var updates by androidx.compose.runtime.mutableStateOf(listOf(edit(null, time), edit(30, time.minusSeconds(60))))
+        var updates by androidx.compose.runtime.mutableStateOf(listOf(
+            edit(date.minusDays(1), 60, time.plusSeconds(1)),
+            edit(date.plusDays(1), null, time),
+            edit(date, 30, time.minusSeconds(60))
+        ))
         compose.setContent {
             PowerTheme { ViewerScreen(base.copy(changes = updates), null) }
         }
         compose.onNodeWithContentDescription("Опубліковано графік").assertExists()
         compose.onNodeWithText("Новий графік").assertExists()
+        compose.onNodeWithText("Сьогодні").assertExists()
+        compose.onNodeWithText("Завтра").assertExists()
+        compose.onNodeWithText("Вчора").assertDoesNotExist()
+        compose.onNode(hasText("Сьогодні") and hasText("Було") and hasText("Стало")).assertExists()
+        compose.onNode(hasText("Завтра") and hasText("Стало") and !hasText("Було")).assertExists()
         compose.onNodeWithContentDescription("Більше без світла").assertExists()
         compose.onNodeWithText("+30 хв").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Усі").assertExists()
-        capture("viewer143-changes.png")
+        compose.onNodeWithText("Завтра").performScrollTo().assertIsDisplayed()
+        capture("viewer144-changes.png")
 
-        compose.runOnIdle { updates = listOf(edit(30, time), edit(-45, time.minusSeconds(60))) }
+        compose.runOnIdle { updates = listOf(edit(date, 30, time), edit(date.plusDays(1), -45, time.minusSeconds(60))) }
         compose.onNodeWithContentDescription("Менше без світла").assertExists()
         compose.onNodeWithText("−45 хв").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Дані сенсора").assertExists()
-        capture("viewer143-changes-delta.png")
+        capture("viewer144-changes-delta.png")
     }
 
     @Test fun homeOffersReconnectOnlyAfterSessionFailure() {

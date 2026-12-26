@@ -10,10 +10,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.TrendingDown
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -34,15 +30,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.json.JSONObject
 import java.time.Instant
-import kotlin.math.abs
 
 @Composable
 internal fun DashboardHome(
@@ -59,10 +52,6 @@ internal fun DashboardHome(
         dashboardDay(plans.first(), state.timeline, device, now)
     }
     val forecast = homeForecast(state, device, now, plans)
-    val recent = remember(state.changes, state.group, state.scheduleThreshold) {
-        state.changes.filter { matchesViewerGroup(it, state.group) && changeSubstantive(it, state.scheduleThreshold) }
-            .sortedByDescending { timestamp(it.optString("detected_at")) ?: Long.MIN_VALUE }.take(2)
-    }
     var selected by remember(date, state.deviceId) { mutableStateOf<ChartInterval?>(null) }
     LaunchedEffect(date) { model?.selectDate(date.toString()) }
 
@@ -79,23 +68,28 @@ internal fun DashboardHome(
             Text(label, color = DashboardText, fontFamily = DashboardDisplay, fontWeight = FontWeight.ExtraBold,
                 fontSize = 31.sp, lineHeight = 34.sp)
             DashboardDial(day, current, forecast.target)
-            if (current == "UNKNOWN") DashboardText("Стан не підтверджено", color = DashboardMuted)
-            if (day.planned.none { it.state != "UNKNOWN" }) {
-                DashboardText(if (plans.first().optString("day_status") == "EmergencyShutdowns")
-                    "Екстрені відключення" else "Графік очікується", color = DashboardMuted)
-            } else if (!plans.first().optBoolean("schedule_verified")) DashboardText("Збережений план", color = DashboardMuted)
+            if (plans.first().optString("day_status") == "EmergencyShutdowns") {
+                DashboardText("Екстрені відключення", color = DashboardMuted)
+            } else if (day.planned.any { it.state != "UNKNOWN" } && !plans.first().optBoolean("schedule_verified")) {
+                DashboardText("Збережений план", color = DashboardMuted)
+            }
         }
         DashboardEvents(forecast.events, day)
         DashboardHistory(day, onHistory) { selected = it }
         DashboardTotals(day, dashboardBalance(day, plans.first().optBoolean("schedule_verified"), state.deviceId))
-        if (recent.isNotEmpty()) DashboardChanges(recent, day, onChanges)
+        DashboardScheduleUpdates(state.changes, state.group, state.scheduleThreshold, date, onChanges)
         DashboardPalettePicker(onPalette)
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically) {
-            DashboardText("Сенсор ${footerTime(device?.optString("last_observed_at"), day)}",
-                Modifier.weight(1f), color = DashboardMuted, size = 10.sp, align = TextAlign.Center)
-            DashboardText("Графік ${footerTime(state.schedule?.optString("fetched_at") ?: plans.first().optString("schedule_checked_at"), day)}",
-                Modifier.weight(1f), color = DashboardMuted, size = 10.sp, align = TextAlign.Center)
+        val sensorTime = footerTime(device?.optString("last_observed_at"), day)
+        val scheduleTime = footerTime(state.schedule?.optString("fetched_at"), day)
+            ?: footerTime(plans.first().optString("schedule_checked_at"), day)
+        if (sensorTime != null || scheduleTime != null) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically) {
+                sensorTime?.let { DashboardText("Сенсор $it", Modifier.weight(1f), color = DashboardMuted,
+                    size = 10.sp, align = TextAlign.Center) }
+                scheduleTime?.let { DashboardText("Графік $it", Modifier.weight(1f), color = DashboardMuted,
+                    size = 10.sp, align = TextAlign.Center) }
+            }
         }
     }
     selected?.let { item -> DashboardObservation(day, item) { selected = null } }
@@ -127,10 +121,8 @@ private fun DashboardObservation(day: DashboardDay, interval: ChartInterval, onC
     }
 }
 
-private fun footerTime(value: String?, day: DashboardDay): String {
-    val at = timestamp(value) ?: return "—"
-    return plannerTime(at, day.date.toString())
-}
+private fun footerTime(value: String?, day: DashboardDay): String? =
+    timestamp(value)?.let { plannerTime(it, day.date.toString()) }
 
 @Composable
 private fun DashboardEvents(events: List<PlannedPowerEvent>, day: DashboardDay) {
@@ -211,9 +203,7 @@ private fun DashboardHistory(day: DashboardDay, onHistory: () -> Unit, onInterva
 @Composable
 private fun DashboardTotals(day: DashboardDay, balance: DashboardBalance) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        DashboardHeading("Підсумок дня") {
-            DashboardText("Доба · ${dashboardDuration(balance.dayLength)}", color = DashboardMuted, size = 10.sp)
-        }
+        DashboardHeading("Підсумок дня")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
             for ((power, hours) in listOf("POWER_ON" to balance.light, "POWER_OFF" to balance.outage)) {
                 val title = if (power == "POWER_ON") "Зі світлом" else "Без світла"
@@ -228,21 +218,24 @@ private fun DashboardTotals(day: DashboardDay, balance: DashboardBalance) {
                         fontFamily = DashboardDisplay, fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp, lineHeight = 20.sp)
                     DashboardBalanceTrack(hours, balance.dayLength, color)
-                    DashboardText("Факт · ${hours.measured?.let(::dashboardDuration) ?: "—"}", size = 10.sp)
-                    DashboardText("Ще · ${hours.remaining?.let(::dashboardDuration) ?: "—"}", size = 10.sp,
-                        color = if (hours.remaining == null) DashboardMuted else color)
+                    DashboardBalanceValue("Було", hours.measured, DashboardText)
+                    DashboardBalanceValue("Ще", hours.remaining, color)
                 }
             }
         }
-        val note = when {
-            balance.light.remaining == null -> "Немає актуального графіка"
-            balance.unmeasured > 0 -> "Разом за добу · без невиміряного часу"
-            day.now < day.end -> "Разом за добу · факт і прогноз"
-            else -> null
-        }
-        if (note != null) DashboardText(note, size = 10.sp, color = DashboardMuted)
-        if (balance.unmeasured > 0) DashboardText("Без даних сенсора · ${dashboardDuration(balance.unmeasured)}",
-            size = 10.sp, color = DashboardMuted)
+    }
+}
+
+@Composable
+private fun DashboardBalanceValue(label: String, duration: Long?, color: Color) {
+    val value = duration?.let {
+        if (it in 1 until 60_000L) "до 1 хв" else dashboardDuration(it)
+    } ?: "—"
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.Top) {
+        DashboardText(label, Modifier.weight(1f), color = DashboardMuted, size = 10.sp)
+        DashboardText(value, Modifier.weight(2f), color = if (duration == null) DashboardMuted else color,
+            size = 10.sp, align = TextAlign.End)
     }
 }
 
@@ -256,67 +249,6 @@ private fun DashboardBalanceTrack(hours: DashboardBalanceHours, dayLength: Long,
         paintHatch(color, measuredWidth, 0f, remainingWidth, size.height)
         if (measuredWidth > 0 && remainingWidth > 0) {
             drawLine(DashboardPanel, Offset(measuredWidth, 0f), Offset(measuredWidth, size.height), 1.dp.toPx())
-        }
-    }
-}
-
-@Composable
-private fun DashboardChanges(changes: List<JSONObject>, day: DashboardDay, open: (String?) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        DashboardHeading("Зміни графіка") {
-            DashboardText("Усі", Modifier.clickable(role = Role.Button) { open(null) }.heightIn(min = 48.dp)
-                .wrapContentHeight().padding(start = 12.dp), color = DashboardMuted, size = 11.sp)
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            changes.forEach { change ->
-                val dates = change.optJSONArray("days")?.objects().orEmpty()
-                val date = day.date.toString()
-                val relevant = dates.firstOrNull { it.optString("date_local") == date }
-                    ?: dates.firstOrNull { it.optString("date_local") > date } ?: dates.firstOrNull()
-                val edits = relevant?.let(::changeTimes).orEmpty()
-                val published = edits.any { it.kind == "published" }
-                val changeTime = if (published) edits.first { it.kind == "published" } else edits.firstOrNull()
-                val delta = relevant?.takeIf { it.optBoolean("comparable") && !published }
-                    ?.nullableNumber("delta_minutes")?.takeIf { it.isFinite() }
-                val (icon, label, tint) = when {
-                    published -> Triple(Icons.Filled.CalendarToday, "Опубліковано графік", DashboardMuted)
-                    delta != null && delta > 0 -> Triple(Icons.AutoMirrored.Filled.TrendingUp, "Більше без світла", dashboardColor("POWER_OFF"))
-                    delta != null && delta < 0 -> Triple(Icons.AutoMirrored.Filled.TrendingDown, "Менше без світла", dashboardColor("POWER_ON"))
-                    else -> Triple(Icons.Filled.AccessTime, "Оновлено час графіка", DashboardMuted)
-                }
-                val planDate = relevant?.optString("date_local")?.takeIf(String::isNotBlank)
-                val updated = timestamp(change.optString("published_at")) ?: timestamp(change.optString("detected_at"))
-                val metadata = listOfNotNull(
-                    planDate?.let { dayLabel(it, date) },
-                    updated?.let { localTime(Instant.ofEpochMilli(it).toString(), date = true) }
-                ).joinToString(" · ")
-                val shape = RoundedCornerShape(14.dp)
-                Row(Modifier.fillMaxWidth().clip(shape).background(DashboardPanel)
-                    .background(Brush.horizontalGradient(listOf(tint.copy(alpha = .025f), Color.Transparent)))
-                    .border(1.dp, DashboardLine, shape)
-                    .clickable(role = Role.Button, onClickLabel = "Деталі зміни") { open(change.optString("id")) }
-                    .heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(32.dp).background(tint.copy(alpha = .12f), RoundedCornerShape(9.dp)),
-                        contentAlignment = Alignment.Center) {
-                        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(buildAnnotatedString {
-                            changeTime?.before?.let {
-                                withStyle(SpanStyle(color = DashboardMuted, textDecoration = TextDecoration.LineThrough)) { append(it) }
-                                append(" → ")
-                            }
-                            append(changeTime?.after ?: if (changeTime?.before != null) "Скасовано" else "Графік змінено")
-                        }, color = DashboardText, fontFamily = DashboardMono, fontSize = 11.sp)
-                        if (metadata.isNotEmpty()) DashboardText(metadata, color = DashboardMuted, size = 10.sp)
-                    }
-                    if (delta != null && delta != 0.0) {
-                        DashboardText((if (delta > 0) "+" else "−") + minutes(abs(delta)),
-                            color = tint, size = 11.sp, align = TextAlign.End)
-                    }
-                }
-            }
         }
     }
 }

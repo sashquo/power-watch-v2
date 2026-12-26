@@ -105,13 +105,19 @@ fun graphicDay(day: JSONObject): JSONObject {
     val date=LocalDate.parse(day.getString("date_local"))
     return JSONObject(day.toString()).put("start",day.optString("start").takeIf {timestamp(it)!=null}?:date.atStartOfDay(Kyiv).toInstant().toString()).put("end",day.optString("end").takeIf {timestamp(it)!=null}?:date.plusDays(1).atStartOfDay(Kyiv).toInstant().toString())
 }
-@Composable fun TimelineStrip(label: String,intervals: List<ChartInterval>,from: Long,to: Long,changed: List<AgendaPeriod> = emptyList(),height: androidx.compose.ui.unit.Dp = 30.dp) {
+@Composable fun TimelineStrip(label: String,intervals: List<ChartInterval>,from: Long,to: Long,changed: List<AgendaPeriod> = emptyList(),height: androidx.compose.ui.unit.Dp = 30.dp, dashboard: Boolean = false) {
     val date=Instant.ofEpochMilli(from).atZone(Kyiv).toLocalDate().toString()
-    val colors = powerColors()
-    val track = ChartSurface
-    val marker = MaterialTheme.colorScheme.onSurface
+    val colors = if (dashboard) {
+        mapOf("POWER_ON" to dashboardColor("POWER_ON"), "POWER_OFF" to dashboardColor("POWER_OFF"),
+            "UNKNOWN" to DashboardMuted)
+    } else powerColors()
+    val track = if (dashboard) DashboardLine else ChartSurface
+    val marker = if (dashboard) DashboardText else MaterialTheme.colorScheme.onSurface
+    val labelStyle = if (dashboard) MaterialTheme.typography.labelSmall.copy(
+        fontFamily = DashboardMono, fontSize = 10.sp, color = DashboardMuted
+    ) else MaterialTheme.typography.labelSmall.copy(color = Muted)
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text(label,Modifier.width(44.dp*LocalDensity.current.fontScale),style=MaterialTheme.typography.labelSmall,color=Muted,maxLines=1)
+        Text(label,Modifier.width(44.dp*LocalDensity.current.fontScale),style=labelStyle,maxLines=1)
         Canvas(Modifier.weight(1f).height(height).clip(RoundedCornerShape(3.dp)).semantics {contentDescription="$label: "+intervals.filter {it.end>from&&it.start<to}.joinToString {"${powerLabel(it.state)} ${intervalClock(Instant.ofEpochMilli(maxOf(it.start,from)).toString(),date)}–${intervalClock(Instant.ofEpochMilli(minOf(it.end,to)).toString(),date)}"}}) {
             drawRect(track)
             intervals.forEach {p->
@@ -132,14 +138,16 @@ fun graphicDay(day: JSONObject): JSONObject {
         }
     }
 }
-@Composable fun GraphicAxis(from: Long,to: Long) {
-    DayAxis(from,to,Modifier.padding(start=44.dp*LocalDensity.current.fontScale+8.dp))
+@Composable fun GraphicAxis(from: Long,to: Long, dashboard: Boolean = false) {
+    DayAxis(from,to,Modifier.padding(start=44.dp*LocalDensity.current.fontScale+8.dp), dashboard)
 }
 
-@Composable private fun DayAxis(from: Long,to: Long,modifier: Modifier=Modifier) {
+@Composable private fun DayAxis(from: Long,to: Long,modifier: Modifier=Modifier, dashboard: Boolean = false) {
     val density=LocalDensity.current
     val measurer=rememberTextMeasurer()
-    val style=MaterialTheme.typography.labelSmall.copy(fontSize=10.5.sp,color=Muted)
+    val style=if (dashboard) MaterialTheme.typography.labelSmall.copy(
+        fontFamily = DashboardMono, fontSize = 10.sp, color = DashboardMuted
+    ) else MaterialTheme.typography.labelSmall.copy(fontSize=10.5.sp,color=Muted)
     val first=localTime(Instant.ofEpochMilli(from).toString())
     Canvas(modifier.fillMaxWidth().height(20.dp*density.fontScale)) {
         val ticks=timelineTicks(from,to,size.width/density.density,density.fontScale).map {
@@ -229,6 +237,56 @@ fun graphicDay(day: JSONObject): JSONObject {
     Text(text,Modifier.background(color.copy(alpha=.13f),RoundedCornerShape(20.dp)).padding(horizontal=9.dp,vertical=3.dp),color=color,style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.Bold)
 }
 
+internal data class ScheduleChangeGraphic(
+    val dayStart: Long,
+    val dayEnd: Long,
+    val before: List<ChartInterval>,
+    val after: List<ChartInterval>,
+    val changed: List<AgendaPeriod>
+) {
+    fun bounds(fullDay: Boolean): Pair<Long, Long> {
+        if (fullDay || changed.isEmpty()) return dayStart to dayEnd
+        val hour = 3_600_000L
+        val start = maxOf(dayStart, (changed.minOf { it.start } / hour - 1) * hour)
+        val end = minOf(dayEnd, ((changed.maxOf { it.end } + hour - 1) / hour + 1) * hour)
+        return start to end
+    }
+}
+
+internal fun scheduleChangeGraphic(day: JSONObject): ScheduleChangeGraphic? {
+    val date = runCatching { LocalDate.parse(day.optString("date_local")) }.getOrNull() ?: return null
+    val view = graphicDay(JSONObject().put("date_local", date.toString()))
+    val start = date.atStartOfDay(Kyiv).toInstant().toEpochMilli()
+    val end = date.plusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli()
+    fun readSnapshot(key: String): List<ChartInterval> {
+        val snapshot = day.optJSONObject(key) ?: return emptyList()
+        val status = snapshot.optString("status")
+        val slots = snapshot.optJSONArray("slots")?.objects().orEmpty()
+        return when (status) {
+            "NoOutages" -> chartIntervals(view.put("day_status", status), emptyList(), planned = true)
+            "ScheduleApplies" -> chartIntervals(view.put("day_status", status), slots, planned = true)
+                .takeIf { intervals -> intervals.any { it.state == "POWER_OFF" } }.orEmpty()
+            else -> emptyList()
+        }
+    }
+    val before = readSnapshot("before")
+    val after = readSnapshot("after")
+    return ScheduleChangeGraphic(start, end, before, after, changedSchedulePeriods(before, after))
+}
+
+@Composable
+internal fun ScheduleChangeTracks(
+    graphic: ScheduleChangeGraphic, fullDay: Boolean, firstPublication: Boolean, dashboard: Boolean = false
+) {
+    val (from, to) = graphic.bounds(fullDay)
+    val height = if (dashboard) 18.dp else 30.dp
+    if (graphic.before.isNotEmpty()) TimelineStrip("Було", graphic.before, from, to, graphic.changed, height, dashboard)
+    else if (!firstPublication && !dashboard) Text("Було · —", style = MaterialTheme.typography.labelSmall, color = Muted)
+    if (graphic.after.isNotEmpty()) TimelineStrip("Стало", graphic.after, from, to, graphic.changed, height, dashboard)
+    else if (!dashboard) Text("Стало · —", style = MaterialTheme.typography.labelSmall, color = Muted)
+    if (graphic.before.isNotEmpty() || graphic.after.isNotEmpty()) GraphicAxis(from, to, dashboard)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun ChangeGraphicSheet(change: JSONObject,onClose: ()->Unit) {
     var fullDay by remember {mutableStateOf(false)}
@@ -238,23 +296,12 @@ fun graphicDay(day: JSONObject): JSONObject {
         Text(if(firstPublication)"Новий графік" else "Зміна графіка",style=MaterialTheme.typography.headlineSmall)
         days.forEach {d->
             val date=d.getString("date_local")
-            val view=graphicDay(JSONObject().put("date_local",date))
-            val dayStart=timestamp(view.optString("start"))!!;val dayEnd=timestamp(view.optString("end"))!!
-            fun snapshot(key: String): List<ChartInterval> {
-                val snap=d.optJSONObject(key)?:return emptyList()
-                val status=snap.optString("status")
-                if(status !in listOf("ScheduleApplies","NoOutages"))return emptyList()
-                return chartIntervals(JSONObject(view.toString()).put("day_status",status),snap.optJSONArray("slots")?.objects().orEmpty(),true)
-            }
-            val before=snapshot("before");val after=snapshot("after")
-            val edits=changeTimes(d);val published=before.isEmpty()&&edits.any {it.kind=="published"}
-            val changed=changedSchedulePeriods(before,after)
-            val from=if(fullDay||changed.isEmpty())dayStart else maxOf(dayStart,(changed.minOf {it.start}/3600000-1)*3600000)
-            val to=if(fullDay||changed.isEmpty())dayEnd else minOf(dayEnd,((changed.maxOf {it.end}+3599999)/3600000+1)*3600000)
+            val graphic = remember(d) { scheduleChangeGraphic(d) } ?: return@forEach
+            val edits=changeTimes(d);val published=graphic.before.isEmpty()&&edits.any {it.kind=="published"}
+            val changed=graphic.changed
             Text(dayLabel(date),style=MaterialTheme.typography.titleSmall,color=Muted)
-            if(published)Text("Перший графік на цей день",style=MaterialTheme.typography.bodySmall,color=Muted)
-            else if(changed.isEmpty())edits.forEach {ShiftText(it)}
-            else changed.forEach {period->
+            if(!published && changed.isEmpty())edits.forEach {ShiftText(it)}
+            changed.forEach {period->
                 val a=intervalClock(Instant.ofEpochMilli(period.start).toString(),date)
                 val b=intervalClock(Instant.ofEpochMilli(period.end).toString(),date)
                 Text(buildAnnotatedString {
@@ -268,17 +315,13 @@ fun graphicDay(day: JSONObject): JSONObject {
                     }
                 },style=MaterialTheme.typography.titleSmall)
             }
-            if(before.isNotEmpty())TimelineStrip("Було",before,from,to,changed)
-            else if(!published)Text("Було · —",style=MaterialTheme.typography.labelSmall,color=Muted)
-            if(after.isNotEmpty())TimelineStrip("Стало",after,from,to,changed)
-            else Text("Стало · —",style=MaterialTheme.typography.labelSmall,color=Muted)
-            if(before.isNotEmpty()||after.isNotEmpty())GraphicAxis(from,to)
+            ScheduleChangeTracks(graphic,fullDay,published)
             if(changed.isNotEmpty())TextButton(onClick={fullDay=!fullDay}){Text(if(fullDay)"Змінені години" else "Увесь день")}
-            d.nullableNumber("delta_minutes")?.let {delta->
-                DeltaPill(signedMinutes(delta)+" без світла",if(delta>0)PowerOff else if(delta<0)PowerOn else Muted)
+            d.nullableNumber("delta_minutes")?.takeIf { it != 0.0 && !published }?.let {delta->
+                DeltaPill(signedMinutes(delta)+" без світла",if(delta>0)PowerOff else PowerOn)
             }
-            if(published&&after.isNotEmpty()) {
-                val total=after.filter {it.state=="POWER_OFF"}.sumOf {(it.end-it.start)/60000.0}
+            if(published&&graphic.after.isNotEmpty()) {
+                val total=graphic.after.filter {it.state=="POWER_OFF"}.sumOf {(it.end-it.start)/60000.0}
                 DeltaPill(minutes(total)+" без світла",if(total>0)PowerOff else PowerOn)
             }
         }

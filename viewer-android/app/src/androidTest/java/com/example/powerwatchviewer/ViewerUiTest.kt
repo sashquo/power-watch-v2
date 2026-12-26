@@ -34,8 +34,7 @@ class ViewerUiTest {
     @Test fun lostTelemetryShowsUnknownAndUnavailablePlan() {
         compose.setContent { PowerTheme { ViewerScreen(ViewerState(connected=true),null) } }
         compose.onNodeWithText("Немає даних").assertIsDisplayed()
-        compose.onNodeWithText("Стан не підтверджено").assertExists()
-        compose.onNodeWithText("Графік очікується").assertExists()
+        compose.onNodeWithText("Час за графіком невідомий").assertExists()
     }
     @Test fun historyShowsOnlyTransitionsFromTheSelectedSensor() {
         val now = java.time.Instant.now()
@@ -96,7 +95,7 @@ class ViewerUiTest {
     @Test fun redesignedDashboardAndLargeFontKeepMetricsReachable() {
         compose.setContent { val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,1.6f)) { PowerTheme { ViewerScreen(ViewerState(connected=true,location="TEST location"),null) } } }
         compose.onNodeWithText("Немає даних").assertExists()
-        compose.onNodeWithText("Стан не підтверджено").assertExists()
+        compose.onNodeWithText("Час за графіком невідомий").assertExists()
         compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist()
         compose.onNodeWithText("Історія").performScrollTo().performClick()
         compose.onNodeWithText("Історія сенсора").assertIsDisplayed()
