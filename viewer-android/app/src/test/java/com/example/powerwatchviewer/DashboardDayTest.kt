@@ -81,6 +81,51 @@ class DashboardDayTest {
         assertFalse(dashboardDay(plan, null, null, now).hasMeasurements)
     }
 
+    @Test fun balanceAddsOnlyTheUnelapsedPartOfTheActualScheduleToTheMeasuredHours() {
+        val s = fixture(16, "POWER_OFF")
+        val now = at(16).toEpochMilli()
+        val plan = homePlanDay(s.schedule, date, now)
+        val timeline = s.timeline!!.put("measured_until", at(15, 33).toString())
+        val day = dashboardDay(plan, timeline, null, now)
+        val summary = dashboardBalance(day, plan.optBoolean("schedule_verified"), "TEST")
+        val hour = 3_600_000L
+        assertEquals(2 * hour, summary.outage.measured)
+        assertEquals(0L, summary.light.measured)
+        assertEquals(3 * hour, summary.outage.remaining)
+        assertEquals(5 * hour, summary.light.remaining)
+        assertEquals(5 * hour, summary.outage.total(day.elapsed))
+        assertEquals(14 * hour, summary.unmeasured)
+    }
+
+    @Test fun stalePlanAndOtherSensorDataAreUnavailableWithoutInventingZeroes() {
+        val s = fixture(16, "POWER_OFF")
+        val now = at(16).toEpochMilli()
+        val stale = s.schedule!!.put("fetched_at", at(15).toString())
+        val plan = homePlanDay(stale, date, now, s.timeline)
+        val day = dashboardDay(plan, s.timeline!!.put("device_id", "OTHER"), null, now)
+        val summary = dashboardBalance(day, plan.optBoolean("schedule_verified"), "TEST")
+        assertNull(summary.light.measured)
+        assertNull(summary.outage.measured)
+        assertNull(summary.light.remaining)
+        assertNull(summary.outage.remaining)
+        assertNull(summary.outage.total(day.elapsed))
+        assertEquals(day.elapsed, summary.unmeasured)
+    }
+
+    @Test fun freshNoOutagePlanKeepsTheFullRemainingTimeOnBothKyivDstDayLengths() {
+        for ((value, hours) in listOf("2026-03-29" to 23, "2026-10-25" to 25)) {
+            val date = LocalDate.parse(value)
+            val now = at(0, day = date).toEpochMilli()
+            val plan = graphicDay(JSONObject().put("date_local", value)).put("day_status", "NoOutages")
+            val day = dashboardDay(plan, null, null, now)
+            val summary = dashboardBalance(day, true, "")
+            assertEquals(hours * 3_600_000L, summary.dayLength)
+            assertEquals(summary.dayLength, summary.light.remaining)
+            assertEquals(summary.dayLength, summary.light.total(day.elapsed))
+            assertEquals(0L, summary.outage.remaining)
+        }
+    }
+
     @Test fun dialUsesBothKyivDstDayLengths() {
         for ((day, hours) in listOf("2026-03-29" to 23, "2026-10-25" to 25)) {
             val date = LocalDate.parse(day)

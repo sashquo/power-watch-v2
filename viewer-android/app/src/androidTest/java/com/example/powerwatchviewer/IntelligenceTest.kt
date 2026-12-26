@@ -48,14 +48,17 @@ class IntelligenceTest {
         compose.onNodeWithText("Було").assertDoesNotExist();compose.onNodeWithText("Стало").assertDoesNotExist()
         capture("changes-051-test.png");compose.onNodeWithText("Незначні зміни · 1").performScrollTo().performClick();compose.onNodeWithText("Було").assertDoesNotExist()
         compose.onAllNodesWithContentDescription("Деталі зміни").onFirst().performScrollTo().performClick()
-        compose.onAllNodesWithText("20:00–23:00  →  21:00–23:30").onLast().assertIsDisplayed();compose.onNodeWithContentDescription("Джерела зміни").performClick();compose.onNodeWithText("Опубліковано").assertExists();compose.onNodeWithText("Закрити").performScrollTo().performClick()
+        compose.onAllNodesWithText("20:00–23:00  →  21:00–23:30").onLast().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Джерела зміни").assertDoesNotExist()
+        compose.onNodeWithText("Закрити").performScrollTo().performClick()
     }
     @Test fun homeHasHistoryWithoutASettingsMenu() {
         show(ViewerState(connected=true,location="TEST"),"today")
         compose.onNodeWithContentDescription("Інші розділи").assertDoesNotExist()
         compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist()
         compose.onNodeWithText("Історія").performScrollTo().performClick()
-        compose.onNodeWithText("Статистика").assertIsDisplayed()
+        compose.onNodeWithText("Історія сенсора").assertIsDisplayed()
+        compose.onNodeWithText("Статистика").assertDoesNotExist()
         compose.onNodeWithText("Енергосистема").assertDoesNotExist()
     }
     @Test fun largeFontsAndDateRangeRemainUsable() {
@@ -77,7 +80,10 @@ class IntelligenceTest {
         try{val repo=localFixture(c,now+7200000,now+14400000);LocationStore(c).save(BuildConfig.DEFAULT_GROUP,"TEST","TEST");repo.rememberChanges(JSONObject().put("changes",JSONArray().put(old)))
             assertTrue(PushNotifications.show(c,mapOf("event_id" to event,"title" to "TEST","body" to "TEST","screen" to "forecast","change_id" to old.getString("id"))))
             manager.activeNotifications.single{it.tag==event}.notification.contentIntent.send()
-            compose.waitUntil(12000){compose.onAllNodesWithText("Зміна графіка").fetchSemanticsNodes().isNotEmpty()};compose.onNodeWithContentDescription("Джерела зміни").performClick();compose.onNodeWithText("Джерело").assertExists();compose.onNodeWithText("TEST").assertExists()
+            compose.waitUntil(12000){compose.onAllNodesWithText("Зміна графіка").fetchSemanticsNodes().isNotEmpty()}
+            compose.onNodeWithText("Було").assertExists()
+            compose.onNodeWithText("Стало").assertExists()
+            compose.onNodeWithContentDescription("Джерела зміни").assertDoesNotExist()
         }finally{manager.cancel(event,0);InstrumentationRegistry.getInstrumentation().runOnMainSync {ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().forEach {it.finish()}};c.getSharedPreferences("push-seen",0).edit().remove(event).commit();clearLocalFixture(c);Repository(c).vault.remove("location")}
     }
     private fun capture(name: String){val dir=File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null),"ui-tests").apply{mkdirs()};File(dir,name).outputStream().use{compose.onAllNodes(isRoot()).onLast().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,it)}}

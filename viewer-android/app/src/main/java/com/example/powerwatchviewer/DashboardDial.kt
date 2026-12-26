@@ -1,7 +1,6 @@
 package com.example.powerwatchviewer
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,7 +15,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -35,7 +33,7 @@ import kotlin.math.sin
 
 @Composable
 internal fun DashboardDial(
-    day: DashboardDay, state: String, target: DaylightTarget?, onDay: () -> Unit, onSources: () -> Unit
+    day: DashboardDay, state: String, target: DaylightTarget?
 ) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
@@ -52,7 +50,7 @@ internal fun DashboardDial(
     }
     val clock = localTime(Instant.ofEpochMilli(day.now).toString())
     BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.1f), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = "Відкрити день", onClick = onDay)
+        Canvas(Modifier.fillMaxSize()
             .semantics { contentDescription = "Добовий циферблат. Зараз $clock. Суцільна дуга — факт, штрихована — графік, сіра — без даних." }) {
             val unit = size.height / 320f
             val radius = 120 * unit
@@ -102,38 +100,12 @@ internal fun DashboardDial(
         }
         val coreWidth = maxWidth * .54f
         Column(
-            Modifier.width(coreWidth).heightIn(min = 66.dp)
-                .clickable(role = Role.Button, onClickLabel = "Джерела та актуальність", onClick = onSources),
+            Modifier.width(coreWidth).heightIn(min = 66.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             DashboardCountdown(target, day.now, state, coreWidth.value)
         }
-    }
-    DashboardDialLegend(clock)
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DashboardDialLegend(clock: String) {
-    val legend = listOf("Факт" to DashboardText, "Графік" to DashboardText,
-        "Без даних" to dashboardColor("UNKNOWN").copy(alpha = .68f))
-    FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        for ((label, color) in legend) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Canvas(Modifier.size(width = 13.dp, height = 5.dp)) {
-                    val dash = if (label == "Графік") PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx()))
-                        else null
-                    drawLine(color, Offset(0f, center.y), Offset(size.width, center.y), 2.dp.toPx(), pathEffect = dash)
-                }
-                Text(label, color = DashboardMuted, fontFamily = DashboardMono, fontSize = 10.sp)
-            }
-        }
-        Text("Зараз $clock", color = DashboardText, fontFamily = DashboardMono, fontSize = 10.sp)
     }
 }
 

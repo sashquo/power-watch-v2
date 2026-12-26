@@ -41,10 +41,11 @@ fun changeTitle(change: JSONObject): String {
 }
 @Composable fun LatestChangeIndicator(s: ViewerState,onOpen: ()->Unit) {s.changes.firstOrNull {changeSubstantive(it,s.scheduleThreshold)}?.let {ChangeEntry(it,onOpen)}}
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun ChangesPage(s: ViewerState,model: ViewerModel?) {
+@Composable fun ChangesPage(
+    s: ViewerState, model: ViewerModel?, openedChange: String? = null, onCloseOpenedChange: () -> Unit = {}
+) {
     var from by rememberSaveable(s.changesFrom){mutableStateOf(s.changesFrom)};var to by rememberSaveable(s.changesTo){mutableStateOf(s.changesTo)}
     var period by rememberSaveable {mutableStateOf(false)};var minor by rememberSaveable {mutableStateOf(false)};var selected by remember {mutableStateOf<JSONObject?>(null)};var visible by rememberSaveable(from,to){mutableIntStateOf(20)}
-    var archive by rememberSaveable(s.group){mutableStateOf(false)}
     fun select(a: String,b: String){from=a;to=b;model?.changePeriod(a,b)}
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         CompactFilter(from==today()&&to==today(),"Сьогодні"){select(today(),today())}
@@ -56,11 +57,6 @@ fun changeTitle(change: JSONObject): String {
         DatePickerDialog(onDismissRequest={period=false},confirmButton={TextButton(onClick={if(a!=null&&b!=null){select(a,b);period=false}},enabled=a!=null&&b!=null&&validChangePeriod(a,b)){Text("Обрати")}},dismissButton={TextButton(onClick={period=false}){Text("Назад")}}){DateRangePicker(state=picker,modifier=Modifier.heightIn(max=480.dp),title={Text("До 366 днів",Modifier.padding(20.dp))})}
     }
     if(s.changesLoading)LinearProgressIndicator(Modifier.fillMaxWidth())
-    TextButton(onClick={archive=true}) {
-        Icon(Icons.Default.History,null,Modifier.size(18.dp))
-        Spacer(Modifier.width(7.dp))
-        Text("Архів графіка")
-    }
     s.changesError?.let {Text(it,color=Muted,style=MaterialTheme.typography.bodySmall)}
     val all=changesInRange(s.changes.filter {matchesViewerGroup(it,s.group)},from,to);val main=all.filter {changeSubstantive(it,s.scheduleThreshold)};val small=all.filterNot {changeSubstantive(it,s.scheduleThreshold)}
     if(all.isEmpty()&&!s.changesLoading)Panel {Icon(Icons.Default.ManageHistory,null,tint=Blue);Text(if(s.offline)"За цей період ще немає збережених змін" else "За цей період змін не знайшов",style=MaterialTheme.typography.titleMedium)}
@@ -80,9 +76,16 @@ fun changeTitle(change: JSONObject): String {
     if(s.changesCursor!=null)OutlinedButton(onClick={visible+=20;model?.refreshChanges(true)},enabled=!s.changesLoading&&!s.offline,modifier=Modifier.fillMaxWidth()){Text("Раніші зміни")}
 
 
-    val detail=(s.changeDetail?:selected)?.takeIf {matchesViewerGroup(it,s.group)}
-    detail?.let {ChangeDetail(it){selected=null;model?.closeChange()}}
-    if(archive)ScheduleArchiveSheet(s,model){archive=false}
+    val requested = openedChange?.let { id ->
+        s.changeDetail?.takeIf { it.optString("id") == id } ?: s.changes.firstOrNull { it.optString("id") == id }
+    }
+    (requested ?: selected)?.takeIf { matchesViewerGroup(it, s.group) }?.let {
+        ChangeDetail(it) {
+            selected = null
+            onCloseOpenedChange()
+            model?.closeChange()
+        }
+    }
 }
 @Composable private fun ChangeCard(change: JSONObject,onOpen: ()->Unit) {ChangeEntry(change,onOpen)}
 @Composable private fun ChangeDetail(change: JSONObject,onClose: ()->Unit) {ChangeGraphicSheet(change,onClose)}

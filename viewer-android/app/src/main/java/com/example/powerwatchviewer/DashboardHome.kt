@@ -1,19 +1,30 @@
 package com.example.powerwatchviewer
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.TrendingDown
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -36,7 +47,7 @@ import kotlin.math.abs
 @Composable
 internal fun DashboardHome(
     state: ViewerState, model: ViewerModel?, current: String, now: Long,
-    onDay: (String) -> Unit, onHistory: () -> Unit, onChanges: (String?) -> Unit,
+    onHistory: () -> Unit, onChanges: (String?) -> Unit,
     onPalette: (DashboardPalette) -> Unit
 ) {
     val date = Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate()
@@ -52,10 +63,8 @@ internal fun DashboardHome(
         state.changes.filter { matchesViewerGroup(it, state.group) && changeSubstantive(it, state.scheduleThreshold) }
             .sortedByDescending { timestamp(it.optString("detected_at")) ?: Long.MIN_VALUE }.take(2)
     }
-    var showSources by rememberSaveable { mutableStateOf(false) }
     var selected by remember(date, state.deviceId) { mutableStateOf<ChartInterval?>(null) }
     LaunchedEffect(date) { model?.selectDate(date.toString()) }
-    val openDay = { onDay(date.toString()) }
 
     Column(Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(top = 24.dp, bottom = 14.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp)) {
@@ -69,7 +78,7 @@ internal fun DashboardHome(
             }
             Text(label, color = DashboardText, fontFamily = DashboardDisplay, fontWeight = FontWeight.ExtraBold,
                 fontSize = 31.sp, lineHeight = 34.sp)
-            DashboardDial(day, current, forecast.target, openDay) { showSources = true }
+            DashboardDial(day, current, forecast.target)
             if (current == "UNKNOWN") DashboardText("Стан не підтверджено", color = DashboardMuted)
             if (day.planned.none { it.state != "UNKNOWN" }) {
                 DashboardText(if (plans.first().optString("day_status") == "EmergencyShutdowns")
@@ -78,12 +87,10 @@ internal fun DashboardHome(
         }
         DashboardEvents(forecast.events, day)
         DashboardHistory(day, onHistory) { selected = it }
-        DashboardTotals(day, homePlanIntervals(plans.first()), openDay)
+        DashboardTotals(day, dashboardBalance(day, plans.first().optBoolean("schedule_verified"), state.deviceId))
         if (recent.isNotEmpty()) DashboardChanges(recent, day, onChanges)
         DashboardPalettePicker(onPalette)
-        Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Джерела та актуальність") {
-            showSources = true
-        }.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
             DashboardText("Сенсор ${footerTime(device?.optString("last_observed_at"), day)}",
                 Modifier.weight(1f), color = DashboardMuted, size = 10.sp, align = TextAlign.Center)
@@ -91,13 +98,32 @@ internal fun DashboardHome(
                 Modifier.weight(1f), color = DashboardMuted, size = 10.sp, align = TextAlign.Center)
         }
     }
-    if (showSources) SourcesSheet(state) { showSources = false }
-    selected?.let { item ->
-        val interval = JSONObject(item.item.toString())
-            .put("start", Instant.ofEpochMilli(item.start).toString())
-            .put("end", Instant.ofEpochMilli(item.end).toString())
-            .put("state", item.state).put("ongoing", day.active(item))
-        IntervalDetails(day.frame, interval, planned = false) { selected = null }
+    selected?.let { item -> DashboardObservation(day, item) { selected = null } }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DashboardObservation(day: DashboardDay, interval: ChartInterval, onClose: () -> Unit) {
+    val last = day.actual.firstOrNull { it.start == interval.start && it.state == interval.state } ?: interval
+    val active = day.active(last)
+    val from = intervalClock(Instant.ofEpochMilli(last.start).toString(), day.date.toString())
+    val to = if (active) "зараз" else intervalClock(Instant.ofEpochMilli(last.end).toString(), day.date.toString())
+    val color = dashboardColor(last.state)
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = DashboardBackground,
+        contentColor = DashboardText) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DashboardPowerIcon(last.state, color, Modifier.size(18.dp))
+                DashboardHeading(powerLabel(last.state))
+            }
+            DashboardText("$from — $to")
+            val duration = dashboardDuration(last.end - last.start)
+            DashboardText(if (active) "Виміряно $duration" else duration, color = color)
+            TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
+                DashboardText("Зрозуміло")
+            }
+        }
     }
 }
 
@@ -183,67 +209,98 @@ private fun DashboardHistory(day: DashboardDay, onHistory: () -> Unit, onInterva
 }
 
 @Composable
-private fun DashboardTotals(day: DashboardDay, plan: List<ChartInterval>, onDay: () -> Unit) {
-    val hasPlan = plan.any { it.state != "UNKNOWN" }
-    Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Відкрити план і факт", onClick = onDay)
-        .semantics { contentDescription = "План і факт" }, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+private fun DashboardTotals(day: DashboardDay, balance: DashboardBalance) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         DashboardHeading("Підсумок дня") {
-            DashboardText("До ${localTime(Instant.ofEpochMilli(day.now).toString())}", color = DashboardMuted, size = 10.sp)
+            DashboardText("Доба · ${dashboardDuration(balance.dayLength)}", color = DashboardMuted, size = 10.sp)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
-            for ((power, amount) in listOf("POWER_ON" to day.light, "POWER_OFF" to day.outage)) {
-                val planned = plan.filter { it.state == power }.sumOf { (minOf(day.now, it.end) - it.start).coerceAtLeast(0) }
+            for ((power, hours) in listOf("POWER_ON" to balance.light, "POWER_OFF" to balance.outage)) {
+                val title = if (power == "POWER_ON") "Зі світлом" else "Без світла"
                 val color = dashboardColor(power)
                 val shape = RoundedCornerShape(16.dp)
+                val total = hours.total(day.elapsed)
                 Column(Modifier.weight(1f).fillMaxHeight().clip(shape).background(DashboardPanel)
                     .border(1.dp, DashboardLine, shape).padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DashboardText(if (power == "POWER_ON") "Зі світлом" else "Без світла", size = 11.sp)
-                    Text(if (day.hasMeasurements) dashboardDuration(amount) else "—",
-                        color = color, fontFamily = DashboardDisplay, fontWeight = FontWeight.SemiBold,
+                    DashboardText(title, size = 11.sp)
+                    Text(total?.let(::dashboardDuration) ?: "—",
+                        color = if (total == null) DashboardMuted else color,
+                        fontFamily = DashboardDisplay, fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp, lineHeight = 20.sp)
-                    DashboardText("За графіком: ${if (hasPlan) dashboardDuration(planned) else "—"}",
-                        size = 10.sp, color = DashboardMuted)
-                    if (hasPlan && day.hasMeasurements && day.unmeasured < 60_000) {
-                        val delta = amount - planned
-                        val label = if (abs(delta) < 60_000) "За графіком" else
-                            (if (delta > 0) "+" else "−") + dashboardDuration(abs(delta))
-                        DashboardText(label, size = 10.sp, color = color)
-                    }
+                    DashboardBalanceTrack(hours, balance.dayLength, color)
+                    DashboardText("Факт · ${hours.measured?.let(::dashboardDuration) ?: "—"}", size = 10.sp)
+                    DashboardText("Ще · ${hours.remaining?.let(::dashboardDuration) ?: "—"}", size = 10.sp,
+                        color = if (hours.remaining == null) DashboardMuted else color)
                 }
             }
         }
-        if (day.unmeasured >= 60_000) DashboardText("Без даних · ${dashboardDuration(day.unmeasured)}",
+        val note = when {
+            balance.light.remaining == null -> "Немає актуального графіка"
+            balance.unmeasured > 0 -> "Разом за добу · без невиміряного часу"
+            day.now < day.end -> "Разом за добу · факт і прогноз"
+            else -> null
+        }
+        if (note != null) DashboardText(note, size = 10.sp, color = DashboardMuted)
+        if (balance.unmeasured > 0) DashboardText("Без даних сенсора · ${dashboardDuration(balance.unmeasured)}",
             size = 10.sp, color = DashboardMuted)
     }
 }
 
 @Composable
+private fun DashboardBalanceTrack(hours: DashboardBalanceHours, dayLength: Long, color: Color) {
+    Canvas(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))) {
+        val measuredWidth = size.width * chartFraction(hours.measured ?: 0L, 0L, dayLength)
+        val remainingWidth = size.width * chartFraction(hours.remaining ?: 0L, 0L, dayLength)
+        drawRect(DashboardLine)
+        drawRect(color, size = Size(measuredWidth, size.height))
+        paintHatch(color, measuredWidth, 0f, remainingWidth, size.height)
+        if (measuredWidth > 0 && remainingWidth > 0) {
+            drawLine(DashboardPanel, Offset(measuredWidth, 0f), Offset(measuredWidth, size.height), 1.dp.toPx())
+        }
+    }
+}
+
+@Composable
 private fun DashboardChanges(changes: List<JSONObject>, day: DashboardDay, open: (String?) -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         DashboardHeading("Зміни графіка") {
             DashboardText("Усі", Modifier.clickable(role = Role.Button) { open(null) }.heightIn(min = 48.dp)
                 .wrapContentHeight().padding(start = 12.dp), color = DashboardMuted, size = 11.sp)
         }
-        Column(Modifier.fillMaxWidth().clip(shape).background(DashboardPanel).border(1.dp, DashboardLine, shape)) {
-            changes.forEachIndexed { index, change ->
-                if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(DashboardLine))
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            changes.forEach { change ->
                 val dates = change.optJSONArray("days")?.objects().orEmpty()
                 val date = day.date.toString()
                 val relevant = dates.firstOrNull { it.optString("date_local") == date }
                     ?: dates.firstOrNull { it.optString("date_local") > date } ?: dates.firstOrNull()
-                val changeTime = relevant?.let(::changeTimes)?.firstOrNull()
-                val impact = changeImpact(change, date)
+                val edits = relevant?.let(::changeTimes).orEmpty()
+                val published = edits.any { it.kind == "published" }
+                val changeTime = if (published) edits.first { it.kind == "published" } else edits.firstOrNull()
+                val delta = relevant?.takeIf { it.optBoolean("comparable") && !published }
+                    ?.nullableNumber("delta_minutes")?.takeIf { it.isFinite() }
+                val (icon, label, tint) = when {
+                    published -> Triple(Icons.Filled.CalendarToday, "Опубліковано графік", DashboardMuted)
+                    delta != null && delta > 0 -> Triple(Icons.AutoMirrored.Filled.TrendingUp, "Більше без світла", dashboardColor("POWER_OFF"))
+                    delta != null && delta < 0 -> Triple(Icons.AutoMirrored.Filled.TrendingDown, "Менше без світла", dashboardColor("POWER_ON"))
+                    else -> Triple(Icons.Filled.AccessTime, "Оновлено час графіка", DashboardMuted)
+                }
                 val planDate = relevant?.optString("date_local")?.takeIf(String::isNotBlank)
                 val updated = timestamp(change.optString("published_at")) ?: timestamp(change.optString("detected_at"))
                 val metadata = listOfNotNull(
                     planDate?.let { dayLabel(it, date) },
                     updated?.let { localTime(Instant.ofEpochMilli(it).toString(), date = true) }
                 ).joinToString(" · ")
-                Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Деталі зміни") {
-                    open(change.optString("id"))
-                }.heightIn(min = 48.dp).padding(horizontal = 11.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val shape = RoundedCornerShape(14.dp)
+                Row(Modifier.fillMaxWidth().clip(shape).background(DashboardPanel)
+                    .background(Brush.horizontalGradient(listOf(tint.copy(alpha = .025f), Color.Transparent)))
+                    .border(1.dp, DashboardLine, shape)
+                    .clickable(role = Role.Button, onClickLabel = "Деталі зміни") { open(change.optString("id")) }
+                    .heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(32.dp).background(tint.copy(alpha = .12f), RoundedCornerShape(9.dp)),
+                        contentAlignment = Alignment.Center) {
+                        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
+                    }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(buildAnnotatedString {
                             changeTime?.before?.let {
@@ -254,12 +311,9 @@ private fun DashboardChanges(changes: List<JSONObject>, day: DashboardDay, open:
                         }, color = DashboardText, fontFamily = DashboardMono, fontSize = 11.sp)
                         if (metadata.isNotEmpty()) DashboardText(metadata, color = DashboardMuted, size = 10.sp)
                     }
-                    val delta = impact.delta
                     if (delta != null && delta != 0.0) {
-                        val color = dashboardColor(if (delta < 0) "POWER_ON" else "POWER_OFF")
                         DashboardText((if (delta > 0) "+" else "−") + minutes(abs(delta)),
-                            Modifier.background(color.copy(alpha = .15f), RoundedCornerShape(6.dp)).padding(5.dp),
-                            color = color, size = 10.sp)
+                            color = tint, size = 11.sp, align = TextAlign.End)
                     }
                 }
             }

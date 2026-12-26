@@ -52,25 +52,14 @@ class RedesignTest {
         compose.onAllNodesWithText("Офлайн · збережені дані").assertCountEquals(1)
         compose.onNodeWithText("Зараз офлайн").assertDoesNotExist();compose.onNodeWithText("Не оновилось. Перевір інтернет.").assertDoesNotExist()
         compose.onNodeWithText("Світла немає").assertIsDisplayed();capture("offline-051-top.png")
-        compose.onNode(hasText("План і факт") or hasContentDescription("План і факт")).performScrollTo().performClick();compose.onNodeWithText("Збіглося з планом").performScrollTo().assertIsDisplayed();compose.onNodeWithText("Поза планом").performScrollTo().assertIsDisplayed();capture("balance-051-test.png")
+        compose.onNodeWithText("Підсумок дня").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Збіглося з планом").assertDoesNotExist()
         compose.onNodeWithText("Офлайн · збережені дані").performScrollTo().performClick();compose.onNodeWithText("Не оновилось. Перевір інтернет.").assertExists()
     }
     @Test fun plannedWindowsAreRepresentedOnTheDayDial() {
         show(fixture(false));compose.onNodeWithText("Світла немає").assertExists()
         compose.onNodeWithContentDescription("Добовий циферблат",substring=true).assertExists()
         compose.onNodeWithText("Дадуть · Сьогодні").assertDoesNotExist();capture("dashboard-051-test.png")
-    }
-    @Test fun nightViewAndExactIntervalsShowMidnightWindowWithoutGuessing() {
-        show(fixture(false),tab="forecast")
-        compose.onNode(hasText("План і факт") or hasContentDescription("План і факт")).performScrollTo().performClick();compose.onNodeWithText("Ніч 00–06").performClick();capture("night-051-test.png");compose.onNodeWithText("Точні інтервали").performScrollTo().performClick()
-        compose.onNodeWithText("00:00 → 02:30").performScrollTo().performClick()
-        compose.onNodeWithText("За графіком · світла немає").assertExists();compose.onAllNodesWithText("02:30").onLast().assertIsDisplayed()
-        compose.onNodeWithText("Зрозуміло").performClick();capture("interval-list-051-test.png")
-    }
-    @Test fun largeTypeKeepsFourMetricsAndRawDetailsReachable() {
-        show(fixture(false),1.5f,tab="history")
-        compose.onNodeWithContentDescription("Обрати день").performClick();compose.onNode(hasText("План і факт") or hasContentDescription("План і факт")).performScrollTo().performClick();compose.onNodeWithText("Поза планом").performScrollTo().assertIsDisplayed();capture("large-font-051-test.png")
-        compose.onNodeWithText("Дані та журнал").performScrollTo().performClick();compose.onNodeWithText("Планово без світла").assertExists()
     }
     private fun capture(name: String){val dir=File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null),"ui-tests").apply {mkdirs()};File(dir,name).outputStream().use {compose.onAllNodes(isRoot()).onLast().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,it)}}
 }

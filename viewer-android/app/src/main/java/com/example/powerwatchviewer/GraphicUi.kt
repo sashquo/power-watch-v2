@@ -231,12 +231,11 @@ fun graphicDay(day: JSONObject): JSONObject {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun ChangeGraphicSheet(change: JSONObject,onClose: ()->Unit) {
-    var info by remember {mutableStateOf(false)}
     var fullDay by remember {mutableStateOf(false)}
     val days=change.optJSONArray("days")?.objects().orEmpty()
     val firstPublication=days.singleOrNull()?.let {changeTimes(it).any {edit->edit.kind=="published"}}==true
     ModalBottomSheet(onDismissRequest=onClose,containerColor=SurfaceColor,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(if(firstPublication)"Новий графік" else "Зміна графіка",Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall);IconButton(onClick={info=!info}){Icon(Icons.Default.Info,"Джерела зміни",tint=Muted)}}
+        Text(if(firstPublication)"Новий графік" else "Зміна графіка",style=MaterialTheme.typography.headlineSmall)
         days.forEach {d->
             val date=d.getString("date_local")
             val view=graphicDay(JSONObject().put("date_local",date))
@@ -284,7 +283,6 @@ fun graphicDay(day: JSONObject): JSONObject {
             }
         }
         StateKey()
-        if(info){Metric("Виявлено",friendlyTime(change.optString("detected_at")));Metric("Опубліковано",friendlyTime(change.optString("published_at")));Metric("Джерело",change.optString("source").ifBlank {"—"})}
         TextButton(onClick=onClose,modifier=Modifier.fillMaxWidth()){Text("Закрити")}
     }}
 }

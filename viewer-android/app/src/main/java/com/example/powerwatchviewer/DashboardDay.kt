@@ -45,6 +45,43 @@ internal fun dashboardDay(plan: JSONObject, timeline: JSONObject?, device: JSONO
 internal fun DashboardDay.active(period: ChartInterval): Boolean =
     run?.let { period.state == it.state && period.end == it.end && period.start >= it.start } == true
 
+internal data class DashboardBalance(
+    val dayLength: Long,
+    val light: DashboardBalanceHours,
+    val outage: DashboardBalanceHours,
+    val unmeasured: Long
+)
+
+internal data class DashboardBalanceHours(val measured: Long?, val remaining: Long?) {
+    fun total(elapsed: Long): Long? =
+        remaining?.let { future -> if (elapsed == 0L) future else measured?.plus(future) }
+}
+
+internal fun dashboardBalance(day: DashboardDay, planVerified: Boolean, selectedDevice: String): DashboardBalance {
+    val reportedDevice = day.frame.optString("device_id")
+    val actual = day.actual.takeIf {
+        selectedDevice.isEmpty() || reportedDevice.isEmpty() || reportedDevice == selectedDevice
+    }.orEmpty()
+    val measuredUntil = (timestamp(day.frame.optString("measured_until")) ?: day.now).coerceIn(day.start, day.now)
+    fun measured(state: String) = actual.filter { it.state == state }
+        .sumOf { (minOf(it.end, measuredUntil) - it.start).coerceAtLeast(0L) }
+    val light = measured("POWER_ON")
+    val outage = measured("POWER_OFF")
+    val observed = light + outage
+    val future = day.end - day.now
+    val completePlan = future == 0L || planVerified &&
+        day.planned.all { it.state == "POWER_ON" || it.state == "POWER_OFF" } &&
+        day.planned.sumOf { it.end - it.start } == future
+    fun remaining(state: String) = day.planned.filter { it.state == state }
+        .sumOf { it.end - it.start }.takeIf { completePlan }
+    return DashboardBalance(
+        day.end - day.start,
+        DashboardBalanceHours(light.takeIf { observed > 0 }, remaining("POWER_ON")),
+        DashboardBalanceHours(outage.takeIf { observed > 0 }, remaining("POWER_OFF")),
+        (day.elapsed - observed).coerceAtLeast(0L)
+    )
+}
+
 internal data class DashboardDialTick(val at: Long, val hourMark: Boolean, val labelHour: Int?)
 
 internal fun dashboardDialTicks(start: Long, end: Long): List<DashboardDialTick> =
