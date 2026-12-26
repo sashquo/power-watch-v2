@@ -5,10 +5,7 @@ import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -21,7 +18,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -29,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneOffset
 import kotlin.math.abs
 
 fun validChangePeriod(from: String,to: String): Boolean=runCatching {val a=LocalDate.parse(from);val b=LocalDate.parse(to);!b.isBefore(a)&&java.time.temporal.ChronoUnit.DAYS.between(a,b)<366}.getOrDefault(false)
@@ -39,56 +34,6 @@ fun changeTitle(change: JSONObject): String {
     val types=change.optJSONArray("days")?.objects()?.flatMap {it.optJSONArray("changes")?.objects()?:emptyList()}?.map {it.optString("type")}.orEmpty()
     return when {types.size>1->"${types.size} зміни в одному оновленні";types.firstOrNull()=="added"->"Додали відключення";types.firstOrNull()=="removed"->"Скасували відключення";types.firstOrNull()=="published"->"Опублікували план";types.firstOrNull()=="status"->"Змінився режим графіка";types.firstOrNull() in listOf("split","merged","restructured")->"Перебудували відключення";else->"Пересунули відключення"}
 }
-@Composable fun LatestChangeIndicator(s: ViewerState,onOpen: ()->Unit) {s.changes.firstOrNull {changeSubstantive(it,s.scheduleThreshold)}?.let {ChangeEntry(it,onOpen)}}
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable fun ChangesPage(
-    s: ViewerState, model: ViewerModel?, openedChange: String? = null, onCloseOpenedChange: () -> Unit = {}
-) {
-    var from by rememberSaveable(s.changesFrom){mutableStateOf(s.changesFrom)};var to by rememberSaveable(s.changesTo){mutableStateOf(s.changesTo)}
-    var period by rememberSaveable {mutableStateOf(false)};var minor by rememberSaveable {mutableStateOf(false)};var selected by remember {mutableStateOf<JSONObject?>(null)};var visible by rememberSaveable(from,to){mutableIntStateOf(20)}
-    fun select(a: String,b: String){from=a;to=b;model?.changePeriod(a,b)}
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        CompactFilter(from==today()&&to==today(),"Сьогодні"){select(today(),today())}
-        CompactFilter(from==LocalDate.parse(today()).minusDays(6).toString()&&to==today(),"7 днів"){select(LocalDate.parse(today()).minusDays(6).toString(),today())}
-        CompactFilter(period,"Період"){period=true}
-    }
-    if(period){val picker=rememberDateRangePickerState(initialSelectedStartDateMillis=LocalDate.parse(from).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),initialSelectedEndDateMillis=LocalDate.parse(to).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
-        val a=picker.selectedStartDateMillis?.let {Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()};val b=picker.selectedEndDateMillis?.let {Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()}
-        DatePickerDialog(onDismissRequest={period=false},confirmButton={TextButton(onClick={if(a!=null&&b!=null){select(a,b);period=false}},enabled=a!=null&&b!=null&&validChangePeriod(a,b)){Text("Обрати")}},dismissButton={TextButton(onClick={period=false}){Text("Назад")}}){DateRangePicker(state=picker,modifier=Modifier.heightIn(max=480.dp),title={Text("До 366 днів",Modifier.padding(20.dp))})}
-    }
-    if(s.changesLoading)LinearProgressIndicator(Modifier.fillMaxWidth())
-    s.changesError?.let {Text(it,color=Muted,style=MaterialTheme.typography.bodySmall)}
-    val all=changesInRange(s.changes.filter {matchesViewerGroup(it,s.group)},from,to);val main=all.filter {changeSubstantive(it,s.scheduleThreshold)};val small=all.filterNot {changeSubstantive(it,s.scheduleThreshold)}
-    if(all.isEmpty()&&!s.changesLoading)Panel {Icon(Icons.Default.ManageHistory,null,tint=Blue);Text(if(s.offline)"За цей період ще немає збережених змін" else "За цей період змін не знайшов",style=MaterialTheme.typography.titleMedium)}
-    changeDateGroups(main.take(visible)).forEach {group->
-        Column(Modifier.fillMaxWidth().padding(top=8.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-            Row(Modifier.fillMaxWidth().padding(bottom=6.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                SmallHeading(dayLabel(group.date),Modifier.weight(1f))
-                Text("${group.changes.size} оновл.",style=MaterialTheme.typography.labelSmall,color=Muted)
-                if(s.changesCursor==null&&!s.historyIndexPending)group.delta?.let {delta->Text(signedMinutes(delta),style=MaterialTheme.typography.labelMedium,fontWeight=FontWeight.SemiBold,color=if(delta>0)PowerOff else if(delta<0)PowerOn else Muted)}
-            }
-            group.changes.forEach {change->ChangeCard(change){selected=change}}
-        }
-    }
-    if(main.size>visible)TextButton(onClick={visible+=20},modifier=Modifier.fillMaxWidth()){Text("Показати більше",color=Muted)}
-    if(small.isNotEmpty()){TextButton(onClick={minor=!minor}){Icon(if(minor)Icons.Default.ExpandLess else Icons.Default.ExpandMore,null);Text("Незначні зміни · ${small.size}")};if(minor)small.forEach {ChangeCard(it){selected=it}}}
-    if(s.historyIndexPending)Text("Довантажую старі версії. Онови історію ще раз.",style=MaterialTheme.typography.bodySmall,color=Muted)
-    if(s.changesCursor!=null)OutlinedButton(onClick={visible+=20;model?.refreshChanges(true)},enabled=!s.changesLoading&&!s.offline,modifier=Modifier.fillMaxWidth()){Text("Раніші зміни")}
-
-
-    val requested = openedChange?.let { id ->
-        s.changeDetail?.takeIf { it.optString("id") == id } ?: s.changes.firstOrNull { it.optString("id") == id }
-    }
-    (requested ?: selected)?.takeIf { matchesViewerGroup(it, s.group) }?.let {
-        ChangeDetail(it) {
-            selected = null
-            onCloseOpenedChange()
-            model?.closeChange()
-        }
-    }
-}
-@Composable private fun ChangeCard(change: JSONObject,onOpen: ()->Unit) {ChangeEntry(change,onOpen)}
-@Composable private fun ChangeDetail(change: JSONObject,onClose: ()->Unit) {ChangeGraphicSheet(change,onClose)}
 @Composable fun ChangeThreshold(value: Int,enabled: Boolean,onChange: (Int)->Unit) {
     var current by remember(value){mutableFloatStateOf(value.toFloat())}
     ExpandablePanel("Поріг зміни · $value хв") {

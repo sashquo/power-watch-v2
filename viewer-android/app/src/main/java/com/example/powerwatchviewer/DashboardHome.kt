@@ -40,7 +40,6 @@ import java.time.Instant
 @Composable
 internal fun DashboardHome(
     state: ViewerState, model: ViewerModel?, current: String, now: Long,
-    onHistory: () -> Unit, onChanges: (String?) -> Unit,
     onPalette: (DashboardPalette) -> Unit
 ) {
     val date = Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate()
@@ -68,16 +67,11 @@ internal fun DashboardHome(
             Text(label, color = DashboardText, fontFamily = DashboardDisplay, fontWeight = FontWeight.ExtraBold,
                 fontSize = 31.sp, lineHeight = 34.sp)
             DashboardDial(day, current, forecast.target)
-            if (plans.first().optString("day_status") == "EmergencyShutdowns") {
-                DashboardText("Екстрені відключення", color = DashboardMuted)
-            } else if (day.planned.any { it.state != "UNKNOWN" } && !plans.first().optBoolean("schedule_verified")) {
-                DashboardText("Збережений план", color = DashboardMuted)
-            }
         }
         DashboardEvents(forecast.events, day)
-        DashboardHistory(day, onHistory) { selected = it }
+        DashboardSensorData(day) { selected = it }
         DashboardTotals(day, dashboardBalance(day, plans.first().optBoolean("schedule_verified"), state.deviceId))
-        DashboardScheduleUpdates(state.changes, state.group, state.scheduleThreshold, date, onChanges)
+        DashboardScheduleUpdates(plans, state.changes, state.group, state.scheduleThreshold, date)
         DashboardPalettePicker(onPalette)
         val sensorTime = footerTime(device?.optString("last_observed_at"), day)
         val scheduleTime = footerTime(state.schedule?.optString("fetched_at"), day)
@@ -155,18 +149,15 @@ private fun DashboardEvents(events: List<PlannedPowerEvent>, day: DashboardDay) 
 }
 
 @Composable
-private fun DashboardHistory(day: DashboardDay, onHistory: () -> Unit, onInterval: (ChartInterval) -> Unit) {
+private fun DashboardSensorData(day: DashboardDay, onInterval: (ChartInterval) -> Unit) {
     val intervals = day.actual.asReversed().filterNot {
         day.run != null && it.state == "UNKNOWN" && it.start >= day.run.end
     }
     val longest = intervals.maxOfOrNull { it.end - it.start }?.coerceAtLeast(1L) ?: 1L
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        DashboardHeading("Дані сенсора") {
-            DashboardText("Історія", Modifier.clickable(role = Role.Button, onClick = onHistory)
-                .heightIn(min = 48.dp).wrapContentHeight().padding(start = 12.dp), color = DashboardMuted, size = 11.sp)
-        }
+        DashboardHeading("Дані сенсора")
         if (!day.hasMeasurements) DashboardText("Сьогодні ще немає вимірювань", color = DashboardMuted)
-        else intervals.take(4).forEach { interval ->
+        else intervals.forEach { interval ->
             val active = day.active(interval)
             val color = dashboardColor(interval.state)
             val shape = RoundedCornerShape(14.dp)
@@ -254,11 +245,8 @@ private fun DashboardBalanceTrack(hours: DashboardBalanceHours, dayLength: Long,
 }
 
 @Composable
-private fun DashboardHeading(title: String, action: @Composable () -> Unit = {}) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), color = DashboardText, fontFamily = DashboardDisplay, fontSize = 13.sp)
-        action()
-    }
+private fun DashboardHeading(title: String) {
+    Text(title, color = DashboardText, fontFamily = DashboardDisplay, fontSize = 13.sp)
 }
 
 @Composable

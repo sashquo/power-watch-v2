@@ -42,8 +42,8 @@ class DaylightTest {
         val days=JSONArray();for(n in -1..1)days.put(JSONObject().put("date_local",date.plusDays(n.toLong()).toString()).put("status","ScheduleApplies"))
         return ViewerState(connected=true,deviceId="TEST",location="TEST private location",group="37.1",status=JSONObject().put("sensor_schedule_group","37.1").put("devices",JSONArray().put(device)),timeline=day,schedule=JSONObject().put("group","37.1").put("state","FRESH").put("fetched_at",iso(now)).put("days",days).put("slots",plan))
     }
-    private fun show(s: ViewerState,tab: String="today",width: Int=393,font: Float=1f) {
-        compose.setContent {val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,font)){PowerTheme {Column(Modifier.requiredWidth(width.dp).fillMaxHeight()){Text("TEST · 0.9.0 · ДЕМО",Modifier.fillMaxWidth().background(Color(0xFF29354A)),color=Color.White);Box(Modifier.weight(1f)){ViewerScreen(s,null,tab)}}}}}
+    private fun show(s: ViewerState,width: Int=393,font: Float=1f) {
+        compose.setContent {val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,font)){PowerTheme {Column(Modifier.requiredWidth(width.dp).fillMaxHeight()){Text("TEST · ${BuildConfig.VERSION_NAME} · ДЕМО",Modifier.fillMaxWidth().background(Color(0xFF29354A)),color=Color.White);Box(Modifier.weight(1f)){ViewerScreen(s,null)}}}}}
     }
     @Test fun scheduleRendersBeforeTheSensorTimelineArrives() {
         show(scenario(late=false).copy(timeline=null))
@@ -78,15 +78,18 @@ class DaylightTest {
         val s=scenario();s.status!!.getJSONArray("devices").getJSONObject(0).put("last_observed_at",Instant.now().minusSeconds(16*60).toString())
         show(s);compose.onNodeWithText("Немає даних").assertExists();compose.onNodeWithText("−1 хв").assertDoesNotExist();compose.onNodeWithText("–зараз",substring=true).assertDoesNotExist();capture("090-regression-unknown-test.png")
     }
-    @Test fun changeUsesStruckOldBoundaryAndGraphicBeforeAfter() {
+    @Test fun changeShowsExactAffectedHoursAboveBeforeAndAfterTracks() {
         val date=LocalDate.now(Kyiv);val start=date.atStartOfDay(Kyiv).toInstant()
         fun slot(min: Int)=JSONObject().put("start_utc",start.plusSeconds(min*60L).toString()).put("end_utc",date.plusDays(1).atStartOfDay(Kyiv).toInstant().toString())
         val before=JSONArray().put(slot(19*60));val after=JSONArray().put(slot(18*60+30))
         val d=JSONObject().put("date_local",date.toString()).put("comparable",true).put("delta_minutes",30).put("before",JSONObject().put("status","ScheduleApplies").put("slots",before)).put("after",JSONObject().put("status","ScheduleApplies").put("slots",after)).put("changes",JSONArray().put(JSONObject().put("type","shift").put("start_delta_minutes",-30).put("duration_delta_minutes",30).put("before",before).put("after",after)))
         val c=JSONObject().put("id","TEST-080").put("source","TEST").put("detected_at",Instant.now().toString()).put("days",JSONArray().put(d))
-        show(scenario().copy(changes=listOf(c)),tab="changes",width=480)
-        compose.onNodeWithText("19:00  →  18:30").assertExists();compose.onAllNodesWithText("+30 хв").onLast().assertExists();compose.onNodeWithText("Нові години",substring=true).assertDoesNotExist();capture("090-regression-changes-480-test.png")
-        compose.onNodeWithContentDescription("Деталі зміни").performClick();compose.onNodeWithText("Було").assertExists();compose.onNodeWithText("Стало").assertExists();capture("090-regression-before-after-test.png")
+        show(scenario().copy(changes=listOf(c)),width=480)
+        compose.onNodeWithText("18:30–19:00").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("+30 хв").assertExists()
+        compose.onNodeWithText("Нові години",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("Стало").performScrollTo().assertIsDisplayed()
+        capture("viewer145-revisions-wide.png")
         compose.onNodeWithContentDescription("Джерела зміни").assertDoesNotExist()
     }
     @Test fun narrowLargeFontKeepsCurrentHoursAndDetailsReachable() {

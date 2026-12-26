@@ -3,6 +3,7 @@ package com.example.powerwatchviewer
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
@@ -26,6 +27,8 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     private val lock = Mutex()
     private var refreshJob: Job?=null
     private var changesJob: Job?=null
+    private var changeDetailJob: Job? = null
+    private var rollingChangePeriod = true
     private var comparisonJob: Job?=null
     private var comparisonScope=""
     private var comparisonFetchedAt=0L
@@ -72,7 +75,9 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
             val schedule = repository.request("/v1/schedule")
             val location = repository.request("/v1/viewer/location")
             val group=location.optString("group").takeIf {it!="null"&&it.isNotBlank()}?:""
+            if (mutable.value.group != group) closeChange()
             mutable.update { it.copy(schedule=schedule,group=group,timeline=it.timeline.takeIf {_ -> it.group==group}) }
+            refreshChanges()
             val snapshot = mutable.value
             val timeline = repository.request(timelinePath(snapshot))
             mutable.update {
@@ -94,7 +99,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
                 syncedAt = at, offline = false, loading = false, sessionExpires = prefs.optString("expires_at"),
                 pushStatus = when { !PushSupport.available(getApplication()) -> "Push ще не під’єднані"; !prefs.optBoolean("fcm_configured") -> "Сервер push ще не готовий"; prefs.optBoolean("push_registered") -> "Push під’єднані"; else -> "Під’єдную push…" }) }
             PushSupport.register(getApplication())
-            refreshChanges();refreshStability()
+            refreshStability()
         } catch(e: Exception) {
             mutable.update { it.copy(loading = false, offline = true, error = errorLabel(e)) }
         } finally {withContext(Dispatchers.IO){LocalReminders.rebuild(getApplication())}}
@@ -113,7 +118,12 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     fun selectDate(date: String) { if(date==mutable.value.selectedDate)return;mutable.update { it.copy(selectedDate = date, timeline = null) }; viewModelScope.launch { restoreTimeline(); sync() } }
     private suspend fun restoreTimeline() = withContext(Dispatchers.IO) {
         val s=mutable.value; val cached=repository.cached(timelinePath(s));
-        mutable.update { if(it.selectedDate==s.selectedDate&&it.deviceId==s.deviceId) it.copy(timeline=cached) else it }
+        mutable.update {
+            if (it.timeline === s.timeline && it.selectedDate == s.selectedDate &&
+                it.deviceId == s.deviceId && it.group == s.group)
+                it.copy(timeline = cached)
+            else it
+        }
     }
     fun selectDevice(id: String) {
         settings.edit().putString("device", id).apply()
@@ -167,9 +177,11 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     };sync() } }
     private suspend fun saveLocation(group: String,street: String,house: String) {
         repository.request("/v1/viewer/location","PATCH",JSONObject().put("group",group))
+        closeChange()
+        changesJob?.cancel()
         withContext(Dispatchers.IO) { locationStore.save(group,street,house);repository.selectGroup(group) }
         val history=withContext(Dispatchers.IO){repository.changeHistory()}
-        mutable.update { it.copy(group=group,location=locationStore.label(),timeline=null,analytics=null,previousAnalytics=null,schedule=null,revisions=emptyList(),revisionCursor=null,revisionsPaged=false,addressItems=emptyList(),locationMessage="Збережено",syncedAt=null,changes=history,changeDetail=null,changesCursor=null,stability=null) }
+        mutable.update { it.copy(group=group,location=locationStore.label(),timeline=null,analytics=null,previousAnalytics=null,schedule=null,revisions=emptyList(),revisionCursor=null,revisionsPaged=false,addressItems=emptyList(),locationMessage="Збережено",syncedAt=null,changes=history,changeDetail=null,changesCursor=null,changesLoading=false,stability=null) }
     }
     fun moreEvents() { viewModelScope.launch { lock.withLock {
         val cursor=mutable.value.cursor ?: return@withLock
@@ -178,28 +190,91 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     } } }
     fun changePeriod(from: String,to: String) {
         if(!validChangePeriod(from,to)){mutable.update{it.copy(changesError="Обери період до 366 днів")};return}
+        val date = LocalDate.now(Kyiv)
+        rollingChangePeriod = to == date.toString() && from == date.minusDays(6).toString()
         mutable.update{it.copy(changesFrom=from,changesTo=to,changesCursor=null)};refreshChanges()
     }
     fun refreshChanges(more: Boolean=false) {
         if(!repository.connected)return
         if(more&&mutable.value.changesLoading)return
+        if (!more && rollingChangePeriod) {
+            val date = LocalDate.now(Kyiv)
+            val from = date.minusDays(6).toString()
+            val to = date.toString()
+            mutable.update {
+                if (it.changesFrom == from && it.changesTo == to) it
+                else it.copy(changesFrom = from, changesTo = to, changesCursor = null)
+            }
+        }
         changesJob?.cancel();changesJob=viewModelScope.launch {
             val snapshot=mutable.value;val cursor=if(more)snapshot.changesCursor?:return@launch else null
-            mutable.update{it.copy(changesLoading=true,changesError=null)}
-            try{val page=repository.request(changesPath(snapshot)+(cursor?.let {"&cursor="+URLEncoder.encode(it,"UTF-8")}?:""));val history=withContext(Dispatchers.IO){repository.changeHistory()}
-                mutable.update{if(it.group==snapshot.group&&it.changesFrom==snapshot.changesFrom&&it.changesTo==snapshot.changesTo)it.copy(changes=history,changesCursor=page.optString("next_cursor").takeIf {v->v.isNotBlank()&&v!="null"},historyIndexPending=page.optBoolean("history_index_pending"),changesLoading=false) else it}
-            }catch(e: kotlinx.coroutines.CancellationException){throw e}catch(_: Exception){mutable.update{it.copy(changesLoading=false,changesError="Не оновилось · показую збережені зміни")}}
+            val origin = repository.server
+            val session = repository.vault.get("session")
+            fun matches(current: ViewerState) = current.group == snapshot.group &&
+                current.changesFrom == snapshot.changesFrom && current.changesTo == snapshot.changesTo &&
+                repository.server == origin && repository.vault.get("session") == session
+            mutable.update { it.copy(changesLoading = true, changesError = null) }
+            try {
+                val suffix = cursor?.let { "&cursor=" + URLEncoder.encode(it, "UTF-8") }.orEmpty()
+                val page = repository.request(changesPath(snapshot) + suffix, origin = origin, token = session)
+                val history = withContext(Dispatchers.IO) { repository.changeHistory() }
+                mutable.update {
+                    if (matches(it)) it.copy(changes = history,
+                        changesCursor = page.optString("next_cursor").takeIf { value -> value.isNotBlank() && value != "null" },
+                        historyIndexPending = page.optBoolean("history_index_pending"), changesLoading = false)
+                    else it
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                mutable.update {
+                    if (matches(it)) it.copy(changesLoading = false, changesError = "Не оновилось · показую збережені зміни")
+                    else it
+                }
+            }
         }
     }
     fun loadChange(id: String) {
-        if(!id.matches(Regex("[a-zA-Z0-9-]{1,80}")))return
-        viewModelScope.launch {val snapshot=mutable.value;val cached=withContext(Dispatchers.IO){repository.changeHistory().find{it.optString("id")==id}}
-            if(cached!=null){mutable.update{it.copy(changeDetail=cached)};return@launch}
-            try{val page=repository.request("/v1/changes/$id");val history=withContext(Dispatchers.IO){repository.changeHistory()};mutable.update{if(it.group==snapshot.group)it.copy(changeDetail=page.getJSONObject("change"),changes=history) else it}}
-            catch(_: Exception){mutable.update{it.copy(changesError="Цю зміну ще не збережено. Потрібен інтернет")}}
+        if (!id.matches(Regex("[a-zA-Z0-9-]{1,80}"))) return
+        closeChange()
+        val group = mutable.value.group
+        val origin = repository.server
+        val session = repository.vault.get("session")
+        fun matches(current: ViewerState) = current.connected && current.group == group &&
+            repository.server == origin && repository.vault.get("session") == session
+        changeDetailJob = viewModelScope.launch {
+            val cached = withContext(Dispatchers.IO) {
+                repository.changeHistory().find { it.optString("id") == id && matchesViewerGroup(it, group) }
+            }
+            if (!matches(mutable.value)) return@launch
+            if (cached != null) {
+                mutable.update { it.copy(changeDetail = cached, changesError = null) }
+                return@launch
+            }
+            try {
+                val detail = repository.request("/v1/changes/$id", origin = origin, token = session)
+                    .getJSONObject("change")
+                val history = withContext(Dispatchers.IO) { repository.changeHistory() }
+                mutable.update {
+                    if (matches(it) && detail.optString("id") == id && matchesViewerGroup(detail, group))
+                        it.copy(changeDetail = detail, changes = history, changesError = null)
+                    else it
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                mutable.update {
+                    if (matches(it)) it.copy(changesError = "Цю зміну ще не збережено. Потрібен інтернет")
+                    else it
+                }
+            }
         }
     }
-    fun closeChange(){mutable.update{it.copy(changeDetail=null)}}
+    fun closeChange() {
+        changeDetailJob?.cancel()
+        changeDetailJob = null
+        mutable.update { it.copy(changeDetail = null) }
+    }
     fun refreshStability(){if(!repository.connected)return;viewModelScope.launch {val snapshot=mutable.value;try{val result=repository.request(stabilityPath(snapshot));val history=withContext(Dispatchers.IO){result.optJSONObject("latest_change")?.let {repository.rememberChanges(JSONObject().put("change",it))};repository.changeHistory()};mutable.update{if(it.group==snapshot.group&&it.deviceId==snapshot.deviceId)it.copy(stability=result,stabilityError=null,changes=history) else it}}catch(_: Exception){mutable.update{it.copy(stabilityError="Аналітика поки зі збережених даних")}}}}
     fun threshold(value: Int){viewModelScope.launch {lock.withLock {try{val result=repository.request("/v1/viewer/preferences","PATCH",JSONObject().put("schedule_threshold_minutes",value));withContext(Dispatchers.IO){repository.save("/v1/viewer/preferences",result)};mutable.update{it.copy(scheduleThreshold=value,preferences=preferenceMap(result))};refreshStability()}catch(_: Exception){mutable.update{it.copy(changesError="Поріг не зберігся. Перевір інтернет")}}}}}
     fun loadEnergy(){if(energyJob?.isActive==true||!repository.connected)return;energyJob=viewModelScope.launch {mutable.update{it.copy(energyLoading=true,energyError=null)};try{val result=repository.request("/v1/energy");mutable.update{it.copy(energy=result,energyLoading=false)}}catch(_: Exception){mutable.update{it.copy(energyLoading=false,energyError="Не оновилось · показую збережені публікації")}}}}
@@ -221,6 +296,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
         finally {mutable.update { it.copy(pushBusy=false) }}
     } } }
     fun disconnect() { viewModelScope.launch { lock.withLock {
+        closeChange()
         try { repository.disconnect(); mutable.value=ViewerState() }
         catch(e: ApiException) { if(e.status==401) { LocalReminders.clear(getApplication());repository.vault.remove("session");mutable.value=ViewerState() } else mutable.update { it.copy(error=errorLabel(e)) } }
         catch(e: Exception) { mutable.update { it.copy(error="Щоб вийти, під’єднайся до інтернету") } }

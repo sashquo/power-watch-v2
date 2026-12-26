@@ -16,13 +16,11 @@ import kotlinx.coroutines.delay
 
 class MainActivity: ComponentActivity() {
     private lateinit var model: ViewerModel
-    private val tab=mutableStateOf("today")
     private val navigationRequest=mutableLongStateOf(0L)
     private val navigationChange=mutableStateOf<String?>(null)
     private fun readNavigation(intent: Intent) {
         PushNotifications.fromIntent(this,intent)
         navigationChange.value=intent.getStringExtra("change_id")?.takeIf {it.matches(Regex("[a-zA-Z0-9-]{1,80}"))}
-        tab.value = if (navigationChange.value != null) "changes" else "today"
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,7 +30,7 @@ class MainActivity: ComponentActivity() {
         if(savedInstanceState==null&&(intent.hasExtra("screen")||intent.hasExtra("change_id")))navigationRequest.longValue=1
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
-            ViewerScreen(state, model, tab.value, navigationRequest.longValue, navigationChange.value)
+            ViewerScreen(state, model, navigationRequest.longValue, navigationChange.value)
         }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { while(true) { model.refresh();delay(60_000) } } }
     }

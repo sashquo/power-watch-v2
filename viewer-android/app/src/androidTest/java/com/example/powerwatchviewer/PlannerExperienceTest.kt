@@ -95,7 +95,7 @@ class PlannerExperienceTest {
         }
     }
 
-    @Test fun sensorHistoryStillOpensAndHasNoLegacyStatistics() {
+    @Test fun readingsAreOnHomeWithoutAnArchiveOrLegacyStatistics() {
         show()
         compose.onNodeWithText("До вимкнення за графіком").assertIsDisplayed()
         compose.onNodeWithText("TEST · Локація").assertDoesNotExist()
@@ -104,12 +104,11 @@ class PlannerExperienceTest {
         compose.onNodeWithText("Аналітика").assertDoesNotExist()
         compose.onNodeWithText("POWER WATCH").assertDoesNotExist()
         compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist()
-        capture("viewer143-home.png")
-        compose.onNodeWithText("Історія").performScrollTo().performClick()
-        compose.onNodeWithText("Історія сенсора").assertExists()
+        compose.onNodeWithText("Дані сенсора").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Історія").assertDoesNotExist()
+        compose.onNodeWithText("Історія сенсора").assertDoesNotExist()
         compose.onNodeWithText("Статистика").assertDoesNotExist()
         compose.onNodeWithContentDescription("Деталі статистики").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Назад").performClick()
         compose.onNodeWithText("До вимкнення за графіком").performScrollTo().assertIsDisplayed()
     }
 
@@ -118,7 +117,7 @@ class PlannerExperienceTest {
         compose.onNodeWithText("Найближчі години").assertDoesNotExist()
         compose.onNodeWithContentDescription("Добовий циферблат", substring = true).assert(!hasClickAction())
         compose.onNodeWithText("Факт").assertDoesNotExist()
-        compose.onNodeWithText("Графік").assertDoesNotExist()
+        compose.onNodeWithText("Графік").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Зараз ", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Деталі дня").assertDoesNotExist()
     }
@@ -161,8 +160,8 @@ class PlannerExperienceTest {
         capture("viewer144-totals-large.png")
         compose.onNodeWithText("Світло є").performScrollTo().assertIsDisplayed()
         capture("v9-home-320-large.png")
-        compose.onNodeWithText("Історія").performScrollTo().performClick()
-        compose.onNodeWithText("Історія сенсора").assertExists()
+        compose.onNodeWithText("Дані сенсора").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Історія").assertDoesNotExist()
         compose.onNodeWithText("Статистика").assertDoesNotExist()
     }
 
@@ -187,32 +186,49 @@ class PlannerExperienceTest {
                 .put("detected_at", at.toString()).put("days", JSONArray().put(day.put("changes", JSONArray().put(item))))
         }
         val base = fixture()
+        val days = JSONArray()
+        val slots = JSONArray()
+        for (offset in 0L..1L) {
+            val planDate = date.plusDays(offset)
+            val midnight = planDate.atStartOfDay(Kyiv).toInstant()
+            days.put(JSONObject().put("date_local", planDate.toString()).put("status", "ScheduleApplies"))
+            slots.put(JSONObject().put("date_local", planDate.toString()).put("status", "ScheduleApplies")
+                .put("start_utc", midnight.plusSeconds((if (offset == 0L) 450 else 540) * 60L).toString())
+                .put("end_utc", midnight.plusSeconds((if (offset == 0L) 690 else 720) * 60L).toString()))
+        }
+        base.schedule!!.put("days", days).put("slots", slots)
         var updates by androidx.compose.runtime.mutableStateOf(listOf(
             edit(date.minusDays(1), 60, time.plusSeconds(1)),
-            edit(date.plusDays(1), null, time),
-            edit(date, 30, time.minusSeconds(60))
+            edit(date.plusDays(1), null, time)
         ))
         compose.setContent {
             PowerTheme { ViewerScreen(base.copy(changes = updates), null) }
         }
-        compose.onNodeWithContentDescription("Опубліковано графік").assertExists()
-        compose.onNodeWithText("Новий графік").assertExists()
+        compose.onNodeWithText("Графік").assertExists()
+        compose.onNodeWithText("Зміни графіка").assertDoesNotExist()
         compose.onNodeWithText("Сьогодні").assertExists()
-        compose.onNodeWithText("Завтра").assertExists()
+        compose.onAllNodesWithText("Завтра").onLast().assertExists()
         compose.onNodeWithText("Вчора").assertDoesNotExist()
-        compose.onNode(hasText("Сьогодні") and hasText("Було") and hasText("Стало")).assertExists()
-        compose.onNode(hasText("Завтра") and hasText("Стало") and !hasText("Було")).assertExists()
+        compose.onNodeWithText("Стало").assertDoesNotExist()
+        compose.onNodeWithText("Усі").assertDoesNotExist()
+        compose.onNodeWithText("09:00–12:00").performScrollTo().assertIsDisplayed()
+        val todayHours = compose.onNodeWithText("07:30–11:30").assertIsDisplayed().fetchSemanticsNode()
+        val todayTrack = compose.onNodeWithContentDescription("Сьогодні: ", substring = true)
+            .assertIsDisplayed().fetchSemanticsNode()
+        org.junit.Assert.assertTrue(todayHours.positionInRoot.y < todayTrack.positionInRoot.y)
+        capture("viewer145-schedule.png")
+
+        compose.runOnIdle { updates = listOf(edit(date, 30, time), edit(date.plusDays(1), null, time.minusSeconds(60))) }
         compose.onNodeWithContentDescription("Більше без світла").assertExists()
+        compose.onNodeWithText("Зміни графіка").assertExists()
+        compose.onAllNodesWithText("Стало").assertCountEquals(1)
         compose.onNodeWithText("+30 хв").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Усі").assertExists()
-        compose.onNodeWithText("Завтра").performScrollTo().assertIsDisplayed()
-        capture("viewer144-changes.png")
 
         compose.runOnIdle { updates = listOf(edit(date, 30, time), edit(date.plusDays(1), -45, time.minusSeconds(60))) }
         compose.onNodeWithContentDescription("Менше без світла").assertExists()
         compose.onNodeWithText("−45 хв").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Дані сенсора").assertExists()
-        capture("viewer144-changes-delta.png")
+        capture("viewer145-revisions.png")
     }
 
     @Test fun homeOffersReconnectOnlyAfterSessionFailure() {

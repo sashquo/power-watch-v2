@@ -36,17 +36,18 @@ class CockpitTest {
         val day=JSONObject().put("date_local",date.toString()).put("start",start.toString()).put("end",end.toString()).put("planned",plan).put("segments",actual).put("day_status","ScheduleApplies").put("schedule_state",if(stale)"STALE" else "ScheduleApplies").put("schedule_verified",!stale).put("schedule_checked_at",now.toString()).put("observed_minutes",60).put("actual_outage_minutes",0).put("unknown_minutes",5)
         val before=JSONObject().put("status","ScheduleApplies").put("slots",JSONArray().put(slot(start.plusSeconds(39600),start.plusSeconds(66600))))
         val after=JSONObject().put("status","ScheduleApplies").put("slots",JSONArray().put(slot(start.plusSeconds(39600),start.plusSeconds(73800))))
-        val change=JSONObject().put("id","TEST-update4").put("detected_at",now.toString()).put("days",JSONArray().put(JSONObject().put("date_local",date.toString()).put("comparable",true).put("delta_minutes",120).put("before",before).put("after",after).put("changes",JSONArray().put(JSONObject().put("type","shift").put("end_delta_minutes",120))).put("added_off",JSONArray().put(slot(start.plusSeconds(66600),start.plusSeconds(73800))))))
+        val change=JSONObject().put("id","TEST-update4").put("group","TEST").put("detected_at",now.toString()).put("days",JSONArray().put(JSONObject().put("date_local",date.toString()).put("comparable",true).put("delta_minutes",120).put("before",before).put("after",after).put("changes",JSONArray().put(JSONObject().put("type","shift").put("end_delta_minutes",120))).put("added_off",JSONArray().put(slot(start.plusSeconds(66600),start.plusSeconds(73800))))))
         val device=JSONObject().put("device_id","TEST").put("effective_state",state).put("last_observed_at",now.minusSeconds(if(stale)3600 else 60).toString())
-        return ViewerState(connected=true,deviceId="TEST",status=JSONObject().put("devices",JSONArray().put(device)),location="TEST · Київ",timeline=day,schedule=schedule,changes=listOf(change),analytics=JSONObject().put("days",JSONArray().put(day)).put("totals",JSONObject().put("actual_outage_minutes",0)),offline=stale)
+        return ViewerState(connected=true,deviceId="TEST",group="TEST",status=JSONObject().put("devices",JSONArray().put(device)),location="TEST · Київ",timeline=day,schedule=schedule,changes=listOf(change),offline=stale)
     }
-    private fun show(s: ViewerState=fixture(),tab: String="today",width: Int=393,font: Float=1f) {compose.setContent {val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,font)){PowerTheme {Column(Modifier.requiredWidth(width.dp).fillMaxHeight()){Text("TEST · 0.9.0 · ДЕМО",modifier=Modifier.fillMaxWidth().background(Color(0xFF39465B)),color=Color.White,style=MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(s,null,tab)}}}}}}
-    @Test fun mainHasOneHomeAndSettingsRetainsPush() {
+    private fun show(s: ViewerState=fixture(),width: Int=393,font: Float=1f) {compose.setContent {val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,font)){PowerTheme {Column(Modifier.requiredWidth(width.dp).fillMaxHeight()){Text("TEST · ${BuildConfig.VERSION_NAME} · ДЕМО",modifier=Modifier.fillMaxWidth().background(Color(0xFF39465B)),color=Color.White,style=MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(s,null)}}}}}}
+    @Test fun mainKeepsMeasuredIntervalsWithoutHistoryOrAnalyticsNavigation() {
         show();compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist();compose.onNodeWithText("Зміни").assertDoesNotExist();compose.onNodeWithText("Аналітика").assertDoesNotExist()
         compose.onNodeWithContentDescription("Інші розділи").assertDoesNotExist();compose.onNodeWithText("Більше про цей день").assertDoesNotExist()
         capture("090-regression-main-393-test.png")
-        compose.onNodeWithText("Історія").performScrollTo().performClick()
-        compose.onNodeWithText("Історія сенсора").assertIsDisplayed()
+        compose.onNodeWithText("Дані сенсора").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Історія").assertDoesNotExist()
+        compose.onNodeWithText("Історія сенсора").assertDoesNotExist()
         compose.onNodeWithText("Статистика").assertDoesNotExist()
     }
     @Test fun compactOffAndLargeTypeKeepTimelineAndControlsReachable() {
@@ -55,9 +56,16 @@ class CockpitTest {
         compose.onNodeWithText("Підсумок дня").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Точні інтервали").assertDoesNotExist()
     }
-    @Test fun changeShowsImpactAndBeforeAfterWithoutHiddenMenu() {
-        show(tab="changes",width=480);compose.onAllNodesWithText("+2 год 0 хв").onLast().assertExists();compose.onNodeWithText("Було").assertDoesNotExist();compose.onNodeWithText("Стало").assertDoesNotExist();capture("090-regression-changes-480-test.png")
-        compose.onNodeWithContentDescription("Деталі зміни").performScrollTo().performClick();compose.onNodeWithText("Було").assertExists();compose.onNodeWithText("Стало").assertExists();capture("090-regression-change-details-test.png")
+    @Test fun confirmedRevisionAppearsOnDashboardWithoutAnArchiveRoute() {
+        show(width=480)
+        compose.onNodeWithText("Графік").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Зміни графіка").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Більше без світла").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("+2 год 0 хв").assertExists()
+        compose.onNodeWithText("Усі").assertDoesNotExist()
+        compose.onNodeWithText("Архів графіка").assertDoesNotExist()
+        compose.onNodeWithText("Стало").performScrollTo().assertIsDisplayed()
+        capture("dashboard-change-480-test.png")
     }
     @Test fun offlineUnknownNeverDisplaysDirectionalCountdown() {
         show(fixture(stale=true));compose.onNodeWithText("Немає даних").assertIsDisplayed();compose.onNodeWithText("До вимкнення за графіком").assertDoesNotExist();compose.onNodeWithText("Офлайн · збережені дані").assertExists();capture("090-regression-unknown-offline-test.png")
@@ -69,7 +77,7 @@ class CockpitTest {
         show(s);compose.onNodeWithText("Світла немає").assertIsDisplayed();compose.onNodeWithText("До відновлення за графіком").assertDoesNotExist()
         compose.onNodeWithText("Збережений план · "+friendlyTime(end.toString())).assertDoesNotExist()
         capture("090-regression-stale-hero-test.png")
-        compose.onNodeWithText("Збережений план").assertExists();capture("090-regression-sources-test.png")
+        compose.onAllNodesWithText("Збережений графік").onFirst().performScrollTo().assertIsDisplayed()
     }
     private fun capture(name: String){
         compose.waitForIdle()

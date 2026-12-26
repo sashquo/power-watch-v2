@@ -44,8 +44,8 @@ class RedesignTest {
         val device=JSONObject().put("device_id","TEST").put("effective_state","POWER_OFF").put("last_observed_at",at.toString())
         return ViewerState(connected=true,deviceId="TEST",location="TEST location",status=JSONObject().put("devices",JSONArray().put(device)),timeline=timeline,schedule=schedule,offline=offline,error=if(offline)"Не оновилось. Перевір інтернет." else null,syncedAt=at.toString())
     }
-    private fun show(s: ViewerState,font: Float=1f,tab: String="today") {
-        compose.setContent {val density=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(density.density,font)){PowerTheme {Column(Modifier.fillMaxSize()){Text("ТЕСТОВІ ДАНІ · 0.5.1",color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF29354A)).padding(4.dp),style=MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(s,null,tab)}}}}}
+    private fun show(s: ViewerState,font: Float=1f) {
+        compose.setContent {val density=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(density.density,font)){PowerTheme {Column(Modifier.fillMaxSize()){Text("ТЕСТОВІ ДАНІ · ${BuildConfig.VERSION_NAME}",color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF29354A)).padding(4.dp),style=MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(s,null)}}}}}
     }
     @Test fun offlineHasOneStatusAndRetainsFourExplicitMetrics() {
         show(fixture(true))

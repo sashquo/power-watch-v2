@@ -2,14 +2,12 @@ package com.example.powerwatchviewer
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,21 +15,55 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDate
 
 internal data class DashboardScheduleUpdate(
     val id: String,
     val date: LocalDate,
     val detectedAt: Long,
-    val published: Boolean,
-    val delta: Double?,
+    val delta: Double,
     val graphic: ScheduleChangeGraphic
 )
+
+internal data class DashboardPublishedDay(
+    val date: LocalDate,
+    val intervals: List<ChartInterval>,
+    val saved: Boolean,
+    val status: String
+)
+
+internal fun dashboardPublishedDays(plans: List<JSONObject>, today: LocalDate): List<DashboardPublishedDay> =
+    listOf(today, today.plusDays(1)).mapNotNull { date ->
+        val plan = plans.firstOrNull { it.optString("date_local") == date.toString() }
+        val intervals = plan?.let(::homePlanIntervals).orEmpty().filter { it.state != "UNKNOWN" }
+        val status = plan?.optString("day_status").orEmpty()
+        if (intervals.isEmpty() && date != today && status != "EmergencyShutdowns") {
+            return@mapNotNull null
+        }
+        DashboardPublishedDay(date, intervals, intervals.isNotEmpty() && plan?.optBoolean("schedule_verified") != true, status)
+    }
+
+internal fun scheduleWindowLabels(date: LocalDate, bounds: List<Pair<Long, Long>>): List<String> {
+    val merged = mutableListOf<Pair<Long, Long>>()
+    for ((start, end) in bounds.sortedBy { it.first }) {
+        val last = merged.lastOrNull()
+        if (last != null && start <= last.second) {
+            merged[merged.lastIndex] = last.first to maxOf(last.second, end)
+        } else merged.add(start to end)
+    }
+    return merged.map { (start, end) ->
+        val from = intervalClock(Instant.ofEpochMilli(start).toString(), date.toString())
+        val to = intervalClock(Instant.ofEpochMilli(end).toString(), date.toString())
+        "$from–$to"
+    }
+}
 
 internal fun dashboardScheduleUpdates(
     changes: List<JSONObject>, group: String, threshold: Int, today: LocalDate
@@ -50,15 +82,11 @@ internal fun dashboardScheduleUpdates(
             val dayChange = JSONObject().put("days", JSONArray().put(day))
             if (!changeSubstantive(dayChange, threshold)) continue
             val graphic = scheduleChangeGraphic(day) ?: continue
-            val published = graphic.before.isEmpty() && graphic.after.isNotEmpty() &&
-                day.optJSONArray("changes")?.objects().orEmpty().any { it.optString("type") == "published" }
-            if (!published && graphic.changed.isEmpty()) continue
-            val delta = if (published) null else {
-                fun outageMinutes(intervals: List<ChartInterval>): Double = intervals.filter { it.state == "POWER_OFF" }
-                    .sumOf { it.end - it.start } / 60_000.0
-                outageMinutes(graphic.after) - outageMinutes(graphic.before)
-            }
-            updates[date] = DashboardScheduleUpdate(id, date, detectedAt, published, delta, graphic)
+            if (graphic.changed.isEmpty()) continue
+            fun outageMinutes(intervals: List<ChartInterval>): Double = intervals.filter { it.state == "POWER_OFF" }
+                .sumOf { it.end - it.start } / 60_000.0
+            val delta = outageMinutes(graphic.after) - outageMinutes(graphic.before)
+            updates[date] = DashboardScheduleUpdate(id, date, detectedAt, delta, graphic)
         }
     }
     return dates.mapNotNull(updates::get)
@@ -66,46 +94,106 @@ internal fun dashboardScheduleUpdates(
 
 @Composable
 internal fun DashboardScheduleUpdates(
-    changes: List<JSONObject>, group: String, threshold: Int, today: LocalDate, onOpen: (String?) -> Unit
+    plans: List<JSONObject>, changes: List<JSONObject>, group: String, threshold: Int, today: LocalDate
 ) {
+    val published = remember(plans, today) { dashboardPublishedDays(plans, today) }
     val updates = remember(changes, group, threshold, today) { dashboardScheduleUpdates(changes, group, threshold, today) }
-    if (updates.isEmpty()) return
 
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Новий графік", Modifier.weight(1f), color = DashboardText, fontFamily = DashboardDisplay, fontSize = 13.sp)
-            Text("Усі", Modifier.clickable(role = Role.Button) { onOpen(null) }.heightIn(min = 48.dp)
-                .wrapContentHeight().padding(start = 12.dp), color = DashboardMuted, fontFamily = DashboardMono, fontSize = 11.sp)
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            ScheduleHeading("Графік")
+            for (day in published) DashboardPublishedSchedule(day, today)
         }
-
-        for (update in updates) {
-            val delta = update.delta ?: 0.0
-            val (icon, description, color) = when {
-                update.published -> Triple(Icons.Filled.CalendarToday, "Опубліковано графік", DashboardMuted)
-                delta > 0 -> Triple(Icons.AutoMirrored.Filled.TrendingUp, "Більше без світла", dashboardColor("POWER_OFF"))
-                delta < 0 -> Triple(Icons.AutoMirrored.Filled.TrendingDown, "Менше без світла", dashboardColor("POWER_ON"))
-                else -> Triple(Icons.Filled.AccessTime, "Оновлено час графіка", DashboardMuted)
-            }
-            val shape = RoundedCornerShape(14.dp)
-            Column(
-                Modifier.fillMaxWidth().clip(shape).background(DashboardPanel).border(1.dp, DashboardLine, shape)
-                    .clickable(role = Role.Button, onClickLabel = "Деталі зміни") { onOpen(update.id) }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(32.dp).background(color.copy(alpha = .12f), RoundedCornerShape(9.dp)),
-                        contentAlignment = Alignment.Center) {
-                        Icon(icon, contentDescription = description, tint = color, modifier = Modifier.size(16.dp))
-                    }
-                    Text(dayLabel(update.date.toString(), today.toString()), Modifier.weight(1f),
-                        color = DashboardText, fontFamily = DashboardMono, fontSize = 11.sp)
-                    if (delta != 0.0) {
-                        Text(signedMinutes(delta), color = color, fontFamily = DashboardMono, fontSize = 11.sp)
-                    }
-                }
-                ScheduleChangeTracks(update.graphic, fullDay = false, firstPublication = update.published, dashboard = true)
+        if (updates.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                ScheduleHeading("Зміни графіка")
+                for (update in updates) DashboardScheduleRevision(update, today)
             }
         }
     }
+}
+
+@Composable
+internal fun DashboardPublishedSchedule(day: DashboardPublishedDay, today: LocalDate) {
+    val dateLabel = dayLabel(day.date.toString(), today.toString())
+    ScheduleCard {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(dateLabel, Modifier.weight(1f), color = DashboardText, fontFamily = DashboardMono, fontSize = 11.sp)
+            if (day.saved) {
+                Text("Збережений графік", color = DashboardMuted, fontFamily = DashboardMono, fontSize = 10.sp)
+            }
+        }
+        if (day.intervals.isEmpty()) {
+            val message = when (day.status) {
+                "EmergencyShutdowns" -> "Екстрені відключення"
+                "WaitingForSchedule" -> "Ще не опублікували"
+                else -> "Графіка поки немає"
+            }
+            Text(message, color = DashboardMuted, fontFamily = DashboardMono, fontSize = 10.sp)
+        } else {
+            val start = day.date.atStartOfDay(Kyiv).toInstant().toEpochMilli()
+            val end = day.date.plusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli()
+            val outages = day.intervals.filter { it.state == "POWER_OFF" }.map { it.start to it.end }
+            ScheduleExactWindows(scheduleWindowLabels(day.date, outages), "Планові відключення", "POWER_OFF")
+            TimelineStrip(dateLabel, day.intervals, start, end, height = 18.dp, dashboard = true, showLabel = false)
+            GraphicAxis(start, end, dashboard = true, showTrackLabel = false)
+        }
+    }
+}
+
+@Composable
+private fun DashboardScheduleRevision(update: DashboardScheduleUpdate, today: LocalDate) {
+    val delta = update.delta
+    val (icon, description, color) = when {
+        delta > 0 -> Triple(Icons.AutoMirrored.Filled.TrendingUp, "Більше без світла", dashboardColor("POWER_OFF"))
+        delta < 0 -> Triple(Icons.AutoMirrored.Filled.TrendingDown, "Менше без світла", dashboardColor("POWER_ON"))
+        else -> Triple(Icons.Filled.AccessTime, "Змінено час відключень", DashboardMuted)
+    }
+    ScheduleCard {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(32.dp).background(color.copy(alpha = .12f), RoundedCornerShape(9.dp)),
+                contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = description, tint = color, modifier = Modifier.size(16.dp))
+            }
+            Text(dayLabel(update.date.toString(), today.toString()), Modifier.weight(1f),
+                color = DashboardText, fontFamily = DashboardMono, fontSize = 11.sp)
+            if (delta != 0.0) {
+                Text(signedMinutes(delta), color = color, fontFamily = DashboardMono, fontSize = 11.sp)
+            }
+        }
+        val affected = update.graphic.changed.map { it.start to it.end }
+        ScheduleExactWindows(scheduleWindowLabels(update.date, affected), "Змінені години", "UNKNOWN")
+        ScheduleChangeTracks(update.graphic, fullDay = false, firstPublication = false, dashboard = true)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScheduleExactWindows(windows: List<String>, label: String, powerState: String) {
+    if (windows.isEmpty()) return
+    val color = dashboardColor(powerState)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(bottom = 3.dp).semantics { contentDescription = label }) {
+        if (powerState == "POWER_OFF") DashboardPowerIcon(powerState, color, Modifier.size(13.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (window in windows) Text(window, color = color, fontFamily = DashboardMono, fontSize = 12.sp, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun ScheduleHeading(text: String) {
+    Text(text, color = DashboardText, fontFamily = DashboardDisplay, fontSize = 13.sp)
+}
+
+@Composable
+private fun ScheduleCard(content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(DashboardPanel).border(1.dp, DashboardLine, shape)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        content = content
+    )
 }

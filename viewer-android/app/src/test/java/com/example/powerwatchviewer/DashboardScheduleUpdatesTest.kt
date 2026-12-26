@@ -4,7 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -27,16 +26,58 @@ class DashboardScheduleUpdatesTest {
         assertTrue(updates.all { it.graphic.changed.isNotEmpty() })
     }
 
-    @Test fun firstPublicationUsesOnlyNewScheduleAndSuppressesDelta() {
+    @Test fun firstPublicationDoesNotAppearAsARevision() {
         val day = day(tomorrow, 45)
             .put("before", JSONObject().put("status", "WaitingForSchedule"))
             .put("changes", JSONArray().put(JSONObject().put("type", "published")))
-        val update = dashboardScheduleUpdates(listOf(change("publication", 10, day)), "38.1", 10, today).single()
+        assertTrue(dashboardScheduleUpdates(listOf(change("publication", 10, day)), "38.1", 10, today).isEmpty())
+        val current = publishedPlan(tomorrow, snapshot(tomorrow, endMinute = 780))
+        val published = dashboardPublishedDays(listOf(current), today).single { it.date == tomorrow }
 
-        assertTrue(update.published)
-        assertNull(update.delta)
-        assertTrue(update.graphic.before.isEmpty())
-        assertFalse(update.graphic.after.isEmpty())
+        val outage = published.intervals.single { it.state == "POWER_OFF" }
+        assertEquals(180 * 60_000L, outage.end - outage.start)
+        assertFalse(published.saved)
+    }
+
+    @Test fun publishedPlansAreVisibleWithoutChangeHistoryAndSavedStatusSurvives() {
+        val plans = listOf(
+            publishedPlan(today, snapshot(today), verified = false),
+            publishedPlan(tomorrow, JSONObject().put("status", "NoOutages"))
+        )
+        val published = dashboardPublishedDays(plans, today)
+
+        assertEquals(listOf(today, tomorrow), published.map { it.date })
+        assertTrue(published.first().saved)
+        assertFalse(published.last().saved)
+        assertEquals("POWER_ON", published.last().intervals.single().state)
+        assertTrue(dashboardScheduleUpdates(emptyList(), "38.1", 10, today).isEmpty())
+    }
+
+    @Test fun unavailableCurrentStatusDoesNotReusePlanFromRevisionHistory() {
+        val unknownNow = publishedPlan(today, JSONObject().put("status", "EmergencyShutdowns"))
+        val previous = change("yesterday-update", 10, day(today, 45))
+        val published = dashboardPublishedDays(listOf(unknownNow), today).single()
+
+        assertEquals("EmergencyShutdowns", published.status)
+        assertTrue(published.intervals.isEmpty())
+        assertFalse(published.saved)
+        assertEquals("yesterday-update", dashboardScheduleUpdates(listOf(previous), "38.1", 10, today).single().id)
+    }
+
+    @Test fun exactOutageLabelsPreserveHalfHoursAndMidnight() {
+        val minutes = listOf(450 to 690, 1380 to 1440)
+        val start = today.atStartOfDay(Kyiv).toInstant().toEpochMilli()
+        val bounds = minutes.map { (from, to) -> (start + from * 60_000L) to (start + to * 60_000L) }
+
+        assertEquals(listOf("07:30–11:30", "23:00–24:00"), scheduleWindowLabels(today, bounds))
+    }
+
+    @Test fun adjacentAffectedSegmentsAreNotRepeated() {
+        val start = today.atStartOfDay(Kyiv).toInstant().toEpochMilli()
+        val split = start + 30 * 60_000L
+        val bounds = listOf(start to split, split to (start + 90 * 60_000L))
+
+        assertEquals(listOf("00:00–01:30"), scheduleWindowLabels(today, bounds))
     }
 
     @Test fun repeatedAndUnconfirmedVersionsDoNotReplaceARealMoveWithUnchangedDuration() {
@@ -47,9 +88,8 @@ class DashboardScheduleUpdatesTest {
         val update = dashboardScheduleUpdates(changes, "38.1", 10, today).single()
 
         assertEquals("move", update.id)
-        assertEquals(0.0, update.delta)
+        assertEquals(0.0, update.delta, 0.0)
         assertEquals(2, update.graphic.changed.size)
-        assertFalse(update.published)
     }
 
     private fun change(id: String, sequence: Long, vararg days: JSONObject, group: String = "38.1"): JSONObject =
@@ -60,6 +100,10 @@ class DashboardScheduleUpdatesTest {
     private fun day(date: LocalDate, extension: Int): JSONObject = JSONObject()
         .put("date_local", date.toString()).put("before", snapshot(date)).put("after", snapshot(date, endMinute = 720 + extension))
         .put("changes", JSONArray().put(JSONObject().put("type", "shift").put("end_delta_minutes", extension)))
+
+    private fun publishedPlan(date: LocalDate, snapshot: JSONObject, verified: Boolean = true): JSONObject =
+        graphicDay(JSONObject().put("date_local", date.toString())).put("day_status", snapshot.getString("status"))
+            .put("planned", snapshot.optJSONArray("slots") ?: JSONArray()).put("schedule_verified", verified)
 
     private fun snapshot(date: LocalDate, startMinute: Int = 600, endMinute: Int = 720): JSONObject {
         val start = date.atStartOfDay(Kyiv).toInstant()

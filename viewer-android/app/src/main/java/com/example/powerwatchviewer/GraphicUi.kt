@@ -105,7 +105,7 @@ fun graphicDay(day: JSONObject): JSONObject {
     val date=LocalDate.parse(day.getString("date_local"))
     return JSONObject(day.toString()).put("start",day.optString("start").takeIf {timestamp(it)!=null}?:date.atStartOfDay(Kyiv).toInstant().toString()).put("end",day.optString("end").takeIf {timestamp(it)!=null}?:date.plusDays(1).atStartOfDay(Kyiv).toInstant().toString())
 }
-@Composable fun TimelineStrip(label: String,intervals: List<ChartInterval>,from: Long,to: Long,changed: List<AgendaPeriod> = emptyList(),height: androidx.compose.ui.unit.Dp = 30.dp, dashboard: Boolean = false) {
+@Composable fun TimelineStrip(label: String,intervals: List<ChartInterval>,from: Long,to: Long,changed: List<AgendaPeriod> = emptyList(),height: androidx.compose.ui.unit.Dp = 30.dp, dashboard: Boolean = false, showLabel: Boolean = true) {
     val date=Instant.ofEpochMilli(from).atZone(Kyiv).toLocalDate().toString()
     val colors = if (dashboard) {
         mapOf("POWER_ON" to dashboardColor("POWER_ON"), "POWER_OFF" to dashboardColor("POWER_OFF"),
@@ -117,7 +117,7 @@ fun graphicDay(day: JSONObject): JSONObject {
         fontFamily = DashboardMono, fontSize = 10.sp, color = DashboardMuted
     ) else MaterialTheme.typography.labelSmall.copy(color = Muted)
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text(label,Modifier.width(44.dp*LocalDensity.current.fontScale),style=labelStyle,maxLines=1)
+        if (showLabel) Text(label,Modifier.width(44.dp*LocalDensity.current.fontScale),style=labelStyle,maxLines=1)
         Canvas(Modifier.weight(1f).height(height).clip(RoundedCornerShape(3.dp)).semantics {contentDescription="$label: "+intervals.filter {it.end>from&&it.start<to}.joinToString {"${powerLabel(it.state)} ${intervalClock(Instant.ofEpochMilli(maxOf(it.start,from)).toString(),date)}–${intervalClock(Instant.ofEpochMilli(minOf(it.end,to)).toString(),date)}"}}) {
             drawRect(track)
             intervals.forEach {p->
@@ -138,8 +138,9 @@ fun graphicDay(day: JSONObject): JSONObject {
         }
     }
 }
-@Composable fun GraphicAxis(from: Long,to: Long, dashboard: Boolean = false) {
-    DayAxis(from,to,Modifier.padding(start=44.dp*LocalDensity.current.fontScale+8.dp), dashboard)
+@Composable fun GraphicAxis(from: Long,to: Long, dashboard: Boolean = false, showTrackLabel: Boolean = true) {
+    val indent = if (showTrackLabel) 44.dp * LocalDensity.current.fontScale + 8.dp else 0.dp
+    DayAxis(from,to,Modifier.padding(start=indent), dashboard)
 }
 
 @Composable private fun DayAxis(from: Long,to: Long,modifier: Modifier=Modifier, dashboard: Boolean = false) {
@@ -298,6 +299,13 @@ internal fun ScheduleChangeTracks(
             val date=d.getString("date_local")
             val graphic = remember(d) { scheduleChangeGraphic(d) } ?: return@forEach
             val edits=changeTimes(d);val published=graphic.before.isEmpty()&&edits.any {it.kind=="published"}
+            if (published && graphic.after.isNotEmpty()) {
+                DashboardPublishedSchedule(
+                    DashboardPublishedDay(LocalDate.parse(date), graphic.after, saved = false, status = ""),
+                    LocalDate.now(Kyiv)
+                )
+                return@forEach
+            }
             val changed=graphic.changed
             Text(dayLabel(date),style=MaterialTheme.typography.titleSmall,color=Muted)
             if(!published && changed.isEmpty())edits.forEach {ShiftText(it)}
@@ -320,12 +328,8 @@ internal fun ScheduleChangeTracks(
             d.nullableNumber("delta_minutes")?.takeIf { it != 0.0 && !published }?.let {delta->
                 DeltaPill(signedMinutes(delta)+" без світла",if(delta>0)PowerOff else PowerOn)
             }
-            if(published&&graphic.after.isNotEmpty()) {
-                val total=graphic.after.filter {it.state=="POWER_OFF"}.sumOf {(it.end-it.start)/60000.0}
-                DeltaPill(minutes(total)+" без світла",if(total>0)PowerOff else PowerOn)
-            }
         }
-        StateKey()
+        if (!firstPublication) StateKey()
         TextButton(onClick=onClose,modifier=Modifier.fillMaxWidth()){Text("Закрити")}
     }}
 }

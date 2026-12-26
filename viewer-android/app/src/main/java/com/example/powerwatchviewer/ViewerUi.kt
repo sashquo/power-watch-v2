@@ -5,9 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,7 +12,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -23,19 +19,19 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
 
-@Composable fun ViewerScreen(s: ViewerState,model: ViewerModel?,initialTab: String="today",navigationRequest: Long=0,navigationChange: String?=null) {
+@Composable fun ViewerScreen(s: ViewerState,model: ViewerModel?,navigationRequest: Long=0,navigationChange: String?=null) {
     val context = LocalContext.current
     val appearance = remember(context.applicationContext) {
         context.applicationContext.getSharedPreferences("viewer-appearance", 0)
@@ -51,7 +47,7 @@ import androidx.core.view.WindowCompat
     }
     CompositionLocalProvider(LocalDashboardPalette provides palette) {
         PowerTheme {
-            ViewerContent(s, model, initialTab, navigationRequest, navigationChange) { selected ->
+            ViewerContent(s, model, navigationRequest, navigationChange) { selected ->
                 palette = selected
                 appearance.edit().putString("accent-palette", selected.key).apply()
             }
@@ -61,7 +57,7 @@ import androidx.core.view.WindowCompat
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun ViewerContent(
-    s: ViewerState, model: ViewerModel?, initialTab: String, navigationRequest: Long,
+    s: ViewerState, model: ViewerModel?, navigationRequest: Long,
     navigationChange: String?, onPalette: (DashboardPalette) -> Unit
 ) {
     val context=LocalContext.current
@@ -71,96 +67,75 @@ import androidx.core.view.WindowCompat
             prefs.edit().putBoolean("asked",true).apply();(context as? ComponentActivity)?.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),71)
         }
     }
-    val requestedPage = when (initialTab) {
-        "history" -> "history"
-        "changes" -> "changes"
-        else -> "today"
-    }
-    var page by rememberSaveable { mutableStateOf(requestedPage) }
     var openedChange by rememberSaveable { mutableStateOf<String?>(null) }
-    val saved=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-    fun back() {
-        openedChange = null
-        model?.closeChange()
-        page = "today"
-    }
-    fun openChanges(id: String?) {
-        model?.closeChange()
-        openedChange = id
-        page = "changes"
-        id?.let { model?.loadChange(it) }
-    }
-    BackHandler(s.connected && page != "today") { back() }
-    LaunchedEffect(page) {
-        if (page == "changes") model?.refreshChanges()
-    }
     val homeScroll = rememberScrollState()
-    LaunchedEffect(initialTab, navigationRequest) {
+    LaunchedEffect(navigationRequest, navigationChange) {
         if (navigationRequest > 0) {
-            if (requestedPage == "changes") openChanges(navigationChange)
-            else {
-                back()
-                homeScroll.scrollTo(0)
-            }
+            openedChange = navigationChange
+            if (navigationChange == null) homeScroll.scrollTo(0)
         }
     }
-    val showHome = s.connected && page == "today"
+    LaunchedEffect(openedChange, s.connected, s.group) {
+        val id = openedChange
+        if (id == null) model?.closeChange()
+        else if (s.connected) model?.loadChange(id)
+    }
     val now = liveClock()
+    val date = Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate()
     val devices = s.status?.optJSONArray("devices")?.objects().orEmpty()
     val device = devices.find { it.optString("device_id") == s.deviceId }
     val current = effectiveState(device, now)
     var reconnect by rememberSaveable { mutableStateOf(false) }
     Scaffold(
-        modifier = if (showHome) Modifier.dashboardAtmosphere(current) { homeScroll.value } else Modifier,
-        containerColor = if (showHome) Color.Transparent else Ink,
-        topBar = {
-            if (s.connected && !showHome) {
-                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 13.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    CompactIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", { back() })
-                    Text(if (page == "changes") "Зміни графіка" else "Історія сенсора", Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
+        modifier = if (s.connected) Modifier.dashboardAtmosphere(current) { homeScroll.value } else Modifier,
+        containerColor = if (s.connected) Color.Transparent else Ink
     ) { insets ->
-        saved.SaveableStateProvider(page) {
-            val scroll = if (showHome) homeScroll else rememberScrollState()
-            PullToRefreshBox(isRefreshing = s.loading, onRefresh = {
-                model?.refresh()
-            }, modifier = Modifier.fillMaxSize().padding(insets)) {
-                Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = if (showHome) 18.dp else 16.dp),
-                    horizontalAlignment = if (showHome) Alignment.CenterHorizontally else Alignment.Start,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (!s.connected) {
-                        Spacer(Modifier.height(14.dp))
-                        s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        Pairing(s, model)
-                    } else {
-                        when (page) {
-                            "today" -> DashboardHome(s, model, current, now,
-                                onHistory = { page = "history" }, onChanges = ::openChanges, onPalette = onPalette)
-                            "changes" -> ChangesPage(s, model, openedChange) { openedChange = null }
-                            "history" -> SensorHistoryPage(s, model)
-                        }
-                        if (s.offline || s.error != null) SyncStrip(s) { model?.refresh() }
-                        if (showHome && devices.size > 1) {
-                            Row(Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                devices.forEach { item ->
-                                    val id = item.getString("device_id")
-                                    FilterChip(s.deviceId == id, onClick = { model?.selectDevice(id) }, label = { Text(id) })
-                                }
+        val scroll = if (s.connected) homeScroll else rememberScrollState()
+        PullToRefreshBox(isRefreshing = s.loading, onRefresh = {
+            model?.refresh()
+        }, modifier = Modifier.fillMaxSize().padding(insets)) {
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = if (s.connected) 18.dp else 16.dp),
+                horizontalAlignment = if (s.connected) Alignment.CenterHorizontally else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!s.connected) {
+                    Spacer(Modifier.height(14.dp))
+                    s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    Pairing(s, model)
+                } else {
+                    DashboardHome(s, model, current, now, onPalette = onPalette)
+                    if (s.offline || s.error != null) SyncStrip(s) { model?.refresh() }
+                    if (devices.size > 1) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            devices.forEach { item ->
+                                val id = item.getString("device_id")
+                                FilterChip(s.deviceId == id, onClick = { model?.selectDevice(id) }, label = { Text(id) })
                             }
                         }
-                        if (showHome && s.error?.contains("Під’єднайся знову") == true) {
-                            TextButton(onClick = { reconnect = true }) { Text("Під’єднатись знову") }
-                        }
                     }
-                    Spacer(Modifier.height(20.dp))
+                    if (s.error?.contains("Під’єднайся знову") == true) {
+                        TextButton(onClick = { reconnect = true }) { Text("Під’єднатись знову") }
+                    }
                 }
+                Spacer(Modifier.height(20.dp))
             }
+        }
+    }
+    val change = remember(openedChange, s.changeDetail, s.changes, s.connected, s.group, date) {
+        if (!s.connected) null else openedChange?.let { id ->
+            val entry = s.changeDetail?.takeIf { it.optString("id") == id }
+                ?: s.changes.firstOrNull { it.optString("id") == id }
+            entry?.takeIf { matchesViewerGroup(it, s.group) }?.let {
+                val dates = setOf(date.toString(), date.plusDays(1).toString())
+                val days = it.optJSONArray("days")?.objects().orEmpty().filter { day -> day.optString("date_local") in dates }
+                if (days.isEmpty()) null else JSONObject(it.toString()).put("days", JSONArray(days))
+            }
+        }
+    }
+    change?.let {
+        ChangeGraphicSheet(it) {
+            openedChange = null
+            model?.closeChange()
         }
     }
     if (reconnect) {
@@ -169,44 +144,6 @@ import androidx.core.view.WindowCompat
             confirmButton = { TextButton(onClick = { reconnect = false; model?.disconnect() }) { Text("Продовжити") } },
             dismissButton = { TextButton(onClick = { reconnect = false }) { Text("Назад") } }
         )
-    }
-}
-
-@Composable
-private fun SensorHistoryPage(s: ViewerState, model: ViewerModel?) {
-    val transitions = remember(s.events, s.deviceId) {
-        s.events.filter {
-            it.optString("device_id") == s.deviceId && it.optString("kind") == "transition" &&
-                it.optString("state") in listOf("POWER_ON", "POWER_OFF") && timestamp(it.optString("observed_at")) != null
-        }.sortedByDescending { timestamp(it.optString("observed_at")) }
-    }
-    if (transitions.isEmpty()) {
-        Text("Немає збережених перемикань", color = DashboardMuted, fontFamily = DashboardMono, fontSize = 11.sp)
-    }
-    for (transition in transitions) {
-        val state = transition.getString("state")
-        val color = dashboardColor(state)
-        val shape = RoundedCornerShape(14.dp)
-        Row(
-            Modifier.fillMaxWidth().clip(shape).background(DashboardPanel).border(1.dp, DashboardLine, shape)
-                .heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(Modifier.size(32.dp).background(color.copy(alpha = .12f), RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center) {
-                DashboardPowerIcon(state, color, Modifier.size(16.dp))
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(powerLabel(state), color = DashboardText, fontFamily = DashboardMono, fontSize = 11.sp)
-                Text(localTime(transition.getString("observed_at"), date = true), color = DashboardMuted,
-                    fontFamily = DashboardMono, fontSize = 10.sp)
-            }
-        }
-    }
-    if (s.cursor != null) {
-        TextButton(onClick = { model?.moreEvents() }, enabled = !s.offline) {
-            Text("Раніші апдейти", color = DashboardMuted, fontFamily = DashboardMono, fontSize = 11.sp)
-        }
     }
 }
 

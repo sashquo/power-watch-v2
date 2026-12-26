@@ -36,34 +36,14 @@ class ViewerUiTest {
         compose.onNodeWithText("Немає даних").assertIsDisplayed()
         compose.onNodeWithText("Час за графіком невідомий").assertExists()
     }
-    @Test fun historyShowsOnlyTransitionsFromTheSelectedSensor() {
-        val now = java.time.Instant.now()
-        fun reading(device: String, kind: String, power: String, at: java.time.Instant) =
-            JSONObject().put("device_id", device).put("kind", kind).put("state", power).put("observed_at", at.toString())
-        val history = listOf(
-            reading("A", "transition", "POWER_OFF", now.minusSeconds(60)),
-            reading("A", "heartbeat", "POWER_ON", now.minusSeconds(30)),
-            reading("B", "transition", "POWER_ON", now)
-        )
-        compose.setContent { ViewerScreen(ViewerState(connected = true, deviceId = "A", events = history), null) }
-        compose.onNodeWithText("Історія").performScrollTo().performClick()
-        compose.onNodeWithText("Історія сенсора").assertIsDisplayed()
-        compose.onNodeWithText("Світла немає").assertIsDisplayed()
-        compose.onNodeWithText("Світло є").assertDoesNotExist()
-        compose.onNodeWithText("Статистика").assertDoesNotExist()
-    }
-    @Test fun repeatedNotificationToSameScreenChangesCurrentTab() {
+    @Test fun repeatedPowerNotificationsReturnToTheTopOfHome() {
         val request=mutableLongStateOf(1L)
-        compose.setContent { PowerTheme { ViewerScreen(ViewerState(connected=true),null,"today",request.longValue) } }
-        compose.onNodeWithText("Історія").performScrollTo().performClick()
-        compose.onNodeWithText("Історія сенсора").assertIsDisplayed()
-        compose.runOnIdle { request.longValue++ }
-        compose.onNodeWithText("Немає даних").assertExists()
-        compose.onNodeWithText("Історія").performScrollTo().performClick()
-        compose.onNodeWithText("Історія сенсора").assertIsDisplayed()
-        compose.onNodeWithText("Статистика").assertDoesNotExist()
-        compose.runOnIdle { request.longValue++ }
-        compose.onNodeWithText("Немає даних").assertExists()
+        compose.setContent { ViewerScreen(ViewerState(connected=true), null, navigationRequest=request.longValue) }
+        repeat(2) {
+            compose.onNodeWithText("Графіка поки немає").performScrollTo().assertIsDisplayed()
+            compose.runOnIdle { request.longValue++ }
+            compose.onNodeWithText("Немає даних").assertIsDisplayed()
+        }
     }
     @Test fun keystoreAndOfflineCacheSurviveRepositoryRecreation() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
@@ -97,10 +77,10 @@ class ViewerUiTest {
         compose.onNodeWithText("Немає даних").assertExists()
         compose.onNodeWithText("Час за графіком невідомий").assertExists()
         compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist()
-        compose.onNodeWithText("Історія").performScrollTo().performClick()
-        compose.onNodeWithText("Історія сенсора").assertIsDisplayed()
+        compose.onNodeWithText("Дані сенсора").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Історія").assertDoesNotExist()
         compose.onNodeWithText("Статистика").assertDoesNotExist()
-        capture("sensor-history-large.png")
+        capture("viewer145-readings-large.png")
     }
     @Test fun plannedFixtureShowsNextOutageCountdownOnHome() {
         val now=java.time.Instant.now();val day=LocalDate.now(Kyiv)
