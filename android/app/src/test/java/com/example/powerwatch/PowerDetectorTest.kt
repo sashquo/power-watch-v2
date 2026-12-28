@@ -10,4 +10,13 @@ class PowerDetectorTest {
         assertEquals("transition",e?.kind);assertEquals(50000L,e?.observedAt);assertEquals(false,e?.on)
         assertNull(d.observe(false,25000,1000))
     }
+    @Test fun returningFromReserveStartsANewBaselineInsteadOfPublishingAnOldTransition() {
+        val detector = PowerDetector()
+        detector.observe(true, 0, 0)
+        assertNull(detector.observe(false, 100, 100))
+
+        detector.reset()
+        assertEquals(PowerDetector.Event("startup", false, 20_000), detector.observe(false, 20_000, 20_000))
+        assertNull(detector.observe(false, 25_000, 25_000))
+    }
 }

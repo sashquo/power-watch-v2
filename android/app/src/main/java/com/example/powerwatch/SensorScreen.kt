@@ -44,7 +44,9 @@ internal data class SensorScreenState(
     val batteryOptimization: String = "—",
     val notificationAccess: String = "—",
     val bootStatus: String = "—",
-    val monitoringStatus: String? = null
+    val monitoringStatus: String? = null,
+    val gridSensing: Boolean = true,
+    val ecoFlowStatus: String = "Станцію ще не вибрано"
 )
 
 /** The form keeps the existing key blank until the owner supplies a replacement or imports one. */
@@ -55,7 +57,9 @@ internal class SensorScreen(
     private val onMonitor: (Boolean) -> Unit,
     private val onSaveConnection: (String, String) -> Unit,
     private val onImport: () -> Unit,
-    private val onBatterySettings: () -> Unit
+    private val onBatterySettings: () -> Unit,
+    private val onGridSensing: (Boolean) -> Unit = {},
+    private val onEcoFlow: () -> Unit = {}
 ) : FrameLayout(context) {
     private val wideText = resources.configuration.fontScale >= 1.3f
     private val display = resources.getFont(R.font.unbounded_semibold)
@@ -88,11 +92,13 @@ internal class SensorScreen(
     }
     private val diagnosticNetwork = text("—", 12f, mono)
     private val diagnosticPower = text("—", 12f, mono)
+    private val powerRole = button("Pixel живиться від резерву") { onGridSensing(!state.gridSensing) }
     private val diagnosticAttempt = text("—", 12f, mono)
     private val diagnosticAutoStart = text("—", 12f, mono)
     private val diagnosticBattery = text("—", 12f, mono)
     private val diagnosticNotifications = text("—", 12f, mono)
     private val connection = vertical()
+    private val ecoFlowSummary = text("", 12f, mono, MUTED)
     private val connectionButton = button("Підключення   +") {
         setExpanded(connection, this, "Підключення", connection.visibility != VISIBLE)
     }
@@ -128,6 +134,8 @@ internal class SensorScreen(
 
         buildHero()
         buildDelivery()
+        column.append(button("EcoFlow · Bluetooth") { onEcoFlow() }, 20)
+        column.append(ecoFlowSummary, 6)
         buildDiagnostics()
         buildConnection(serverUrl)
         applySafeArea()
@@ -201,6 +209,7 @@ internal class SensorScreen(
         diagnostics.setPadding(dp(13), dp(6), dp(13), dp(10))
         diagnostics.append(diagnosticRow("Мережа", diagnosticNetwork))
         diagnostics.append(diagnosticRow("Джерело живлення", diagnosticPower))
+        diagnostics.append(powerRole, 6)
         diagnostics.append(diagnosticRow("Спроба відправки", diagnosticAttempt))
         diagnostics.append(diagnosticRow("Автозапуск", diagnosticAutoStart))
         diagnostics.append(diagnosticRow("Енергозбереження", diagnosticBattery))
@@ -243,13 +252,13 @@ internal class SensorScreen(
         }
         atmosphere.tint = accent
         powerMark.power = value.power
-        monitoring.assign(value.monitoringStatus ?: when {
+        monitoring.assign(if (!value.gridSensing) "Сигнал міської мережі призупинено" else value.monitoringStatus ?: when {
             value.monitoringActive -> "Моніторинг працює"
             value.monitoringEnabled -> "Моніторинг не підтверджено"
             else -> "Моніторинг зупинено"
         })
         monitoring.setTextColor(if (value.monitoringActive) accent else MUTED)
-        title.assign(when (value.power) {
+        title.assign(if (!value.gridSensing) "Резервне живлення" else when (value.power) {
             "POWER_ON" -> "Живлення є"
             "POWER_OFF" -> "Живлення немає"
             else -> "Стан невідомий"
@@ -263,18 +272,21 @@ internal class SensorScreen(
         queued.setTextColor(if ((value.pending ?: 0) > 0) AMBER else INK)
         diagnosticNetwork.assign(value.network)
         diagnosticPower.assign(value.powerSource)
+        powerRole.assign(if (value.gridSensing) "Pixel живиться від резерву" else "Pixel живиться від міської лінії")
+        ecoFlowSummary.assign(value.ecoFlowStatus)
         diagnosticAttempt.assign(value.lastAttemptAt)
         diagnosticAutoStart.assign(value.bootStatus)
         diagnosticBattery.assign(value.batteryOptimization)
         diagnosticNotifications.assign(value.notificationAccess)
         send.assign(if (value.sending) "Надсилання…" else "Надіслати зараз")
-        if (send.isEnabled == value.sending || send.tag != accent) {
-            send.isEnabled = !value.sending
+        val canSend = value.gridSensing && !value.sending
+        if (send.isEnabled != canSend || send.tag != accent) {
+            send.isEnabled = canSend
             send.tag = accent
-            send.background = ripple(if (value.sending) PANEL else accent, accent, 15)
-            send.setTextColor(if (value.sending) INK else BACKGROUND)
+            send.background = ripple(if (!canSend) PANEL else accent, accent, 15)
+            send.setTextColor(if (!canSend) INK else BACKGROUND)
         }
-        sendStatus.visibleText(value.delivery)
+        sendStatus.visibleText(if (value.gridSensing) value.delivery else "Зарядка Pixel не є сигналом міської мережі.")
         toggleMonitor.assign(if (value.monitoringEnabled) "Зупинити моніторинг" else "Увімкнути моніторинг")
         savedKeyHint.visibility = if (value.configured) VISIBLE else GONE
     }

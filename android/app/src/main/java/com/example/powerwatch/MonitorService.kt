@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
@@ -41,6 +42,13 @@ class MonitorService : Service() {
     private var forceAgain = false
     private var latestStartId = 0
     private var lastCaptureElapsed = 0L
+    private var gridRevision: Long? = null
+    private val gridRoleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == Settings.GRID_SENSING && !closing) {
+            getSystemService(NotificationManager::class.java).notify(1001, monitorNotification())
+            if (refreshGridRole() && monitoring) observePower()
+        }
+    }
     private val settle = Runnable { observePower() }
     private val manualSettleTimeout = Runnable {
         if (manualRequested && manualId == null) finishManual("failed", "Не вдалося отримати стабільне показання живлення.")
@@ -58,8 +66,9 @@ class MonitorService : Service() {
         super.onCreate()
         captureOutbox = Outbox(this)
         deliveryOutbox = Outbox(this)
-        delivery = SensorDelivery(this, deliveryOutbox, canContinue = { !closing })
+        delivery = SensorDelivery(this, deliveryOutbox, canContinue = { !closing && Settings.gridSensing(this) })
         val preferences = Settings.prefs(this)
+        preferences.registerOnSharedPreferenceChangeListener(gridRoleListener)
         if (preferences.getString("manual_status", null) == "sending") {
             setManualStatus("queued", "Попередню відправку перервано. Перевір записи в черзі.")
         }
@@ -98,18 +107,21 @@ class MonitorService : Service() {
         manager.createNotificationChannel(
             NotificationChannel("power_watch", "Моніторинг живлення", NotificationManager.IMPORTANCE_LOW)
         )
-        val notification = Notification.Builder(this, "power_watch")
+        val notification = monitorNotification()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else startForeground(1001, notification)
+    }
+
+    private fun monitorNotification(): Notification =
+        Notification.Builder(this, "power_watch")
             .setContentTitle("Power Watch Sensor")
-            .setContentText("Спостереження за живленням")
+            .setContentText(if (Settings.gridSensing(this)) "Спостереження за живленням" else GRID_PAUSED)
             .setSmallIcon(R.drawable.ic_power)
             .setContentIntent(PendingIntent.getActivity(
                 this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
             ))
             .setOngoing(true).build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else startForeground(1001, notification)
-    }
 
     private fun startMonitoring() {
         monitoring = true
@@ -133,6 +145,7 @@ class MonitorService : Service() {
     private fun observePower() {
         if (!monitoring || closing) return
         handler.removeCallbacks(settle)
+        if (!refreshGridRole()) return
         val reading = sensorReading(this) ?: return
         val elapsed = SystemClock.elapsedRealtime()
         val wall = System.currentTimeMillis()
@@ -157,16 +170,22 @@ class MonitorService : Service() {
     private val tick = object : Runnable {
         override fun run() {
             if (!monitoring || closing) return
-            wakeLock?.acquire(SERVICE_WAKE_TIMEOUT)
             Settings.prefs(this@MonitorService).edit().putLong("last_tick", System.currentTimeMillis()).apply()
-            observePower()
-            requestFlush()
+            if (refreshGridRole()) {
+                wakeLock?.acquire(SERVICE_WAKE_TIMEOUT)
+                observePower()
+                requestFlush()
+            }
             handler.postDelayed(this, TICK_INTERVAL)
         }
     }
 
     private fun requestManualCapture() {
         if (manualRequested) return
+        if (!refreshGridRole()) {
+            finishManual("failed", GRID_PAUSED)
+            return
+        }
         manualRequested = true
         manualInProgress = true
         setManualStatus("sending", "Зберігаємо нове спостереження…")
@@ -188,6 +207,7 @@ class MonitorService : Service() {
     }
 
     private fun persist(kind: String, reading: SensorReading, wall: Long, manual: Boolean = false) {
+        val observedRevision = gridRevision ?: return
         val event = newSensorEvent(Settings.id(this), kind, reading, wall)
         if (manual) {
             handler.removeCallbacks(manualSettleTimeout)
@@ -195,10 +215,14 @@ class MonitorService : Service() {
             manualId = event.id
         }
         captureWorker.execute {
-            val saved = runCatching {
-                captureOutbox.add(event)
-                Settings.capturedReading(this, kind, Instant.ofEpochMilli(wall).toString(), reading)
-            }.isSuccess
+            val capture = runCatching {
+                Settings.captureIfGridSensing(this, observedRevision) {
+                    captureOutbox.add(event)
+                    Settings.capturedReading(this, kind, Instant.ofEpochMilli(wall).toString(), reading)
+                }
+            }
+            if (capture.getOrNull() == false) return@execute
+            val saved = capture.isSuccess
             if (!saved) Settings.prefs(this).edit()
                 .putString("capture_issue", "Не вдалося зберегти спостереження. Перевір вільне місце.").apply()
             handler.post {
@@ -216,7 +240,7 @@ class MonitorService : Service() {
     }
 
     private fun requestFlush(force: Boolean = false) {
-        if (closing || !monitoring && !manualRequested) return
+        if (closing || !monitoring && !manualRequested || !refreshGridRole()) return
         if (flushRunning) {
             flushAgain = true
             forceAgain = forceAgain || force
@@ -234,6 +258,7 @@ class MonitorService : Service() {
 
     private fun onDelivery(result: DeliveryResult, requestedId: String?) {
         flushRunning = false
+        if (!refreshGridRole()) return
         val runAgain = flushAgain || result.outcome == DeliveryOutcome.SENT && result.morePending
         val force = forceAgain
         flushAgain = false
@@ -273,12 +298,31 @@ class MonitorService : Service() {
         Settings.prefs(this).edit().putString("boot_status", status).apply()
     }
 
+    private fun refreshGridRole(): Boolean {
+        val (enabled, revision) = Settings.gridSensingState(this)
+        if (gridRevision != revision) {
+            gridRevision = revision
+            handler.removeCallbacks(settle)
+            handler.removeCallbacks(retry)
+            detector.reset()
+            lastCaptureElapsed = 0L
+            flushAgain = false
+            forceAgain = false
+            if (!enabled && wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+            if (manualRequested) finishManual("queued", GRID_PAUSED)
+        }
+        return enabled
+    }
+
     override fun onDestroy() {
         closing = true
         monitoring = false
         monitoringActive = false
         manualInProgress = false
         handler.removeCallbacksAndMessages(null)
+        Settings.prefs(this).unregisterOnSharedPreferenceChangeListener(gridRoleListener)
         if (manualRequested) setManualStatus("queued", "Відправку перервано. Перевір записи в черзі.")
         runCatching { routeWatch?.close() }
         if (receiverRegistered) unregisterReceiver(powerReceiver)
@@ -297,6 +341,7 @@ class MonitorService : Service() {
         private const val TICK_INTERVAL = 30_000L
         private const val HEARTBEAT_INTERVAL = 300_000L
         private const val SERVICE_WAKE_TIMEOUT = 120_000L
+        private const val GRID_PAUSED = "Дані міської мережі призупинено: телефон живиться від резерву."
         @Volatile internal var monitoringActive = false
             private set
         @Volatile internal var manualInProgress = false

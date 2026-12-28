@@ -33,6 +33,21 @@ internal object Settings {
     @Synchronized fun connection(ctx: Context): SensorConfig? =
         runCatching { SensorConfig.checked(url(ctx),token(ctx)) }.getOrNull()
     fun enabled(ctx: Context): Boolean = prefs(ctx).getBoolean("enabled", false)
+    fun gridSensing(ctx: Context): Boolean = prefs(ctx).getBoolean(GRID_SENSING, true)
+    @Synchronized fun gridSensingState(ctx: Context): Pair<Boolean, Long> = prefs(ctx).let {
+        it.getBoolean(GRID_SENSING, true) to it.getLong(GRID_SENSING_REVISION, 0)
+    }
+    @Synchronized fun setGridSensing(ctx: Context, enabled: Boolean): Boolean {
+        val settings = prefs(ctx)
+        if (settings.getBoolean(GRID_SENSING, true) == enabled) return true
+        return settings.edit().putBoolean(GRID_SENSING, enabled)
+            .putLong(GRID_SENSING_REVISION, settings.getLong(GRID_SENSING_REVISION, 0) + 1).commit()
+    }
+    @Synchronized fun captureIfGridSensing(ctx: Context, revision: Long, capture: () -> Unit): Boolean {
+        if (gridSensingState(ctx) != (true to revision)) return false
+        capture()
+        return true
+    }
     @Synchronized fun id(ctx: Context): String {
         val p = prefs(ctx)
         val previous = p.getString("device_id", null)
@@ -49,4 +64,7 @@ internal object Settings {
             .putString("last_measured_at", time).putString("last_confirmed", reading.state)
             .putInt("last_battery_percent", reading.percent).putInt("last_plugged", reading.plugged)
             .remove("capture_issue").apply()
+
+    const val GRID_SENSING = "grid_sensing"
+    private const val GRID_SENSING_REVISION = "grid_sensing_revision"
 }

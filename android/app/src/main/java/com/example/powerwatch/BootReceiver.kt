@@ -13,6 +13,9 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED -> MonitorService.FROM_UPDATE
             else -> return
         }
+        if (Settings.prefs(context).getBoolean(EcoFlowMonitorService.ENABLED, false)) {
+            EcoFlowMonitorService.start(context)
+        }
         if (!Settings.enabled(context)) return
         try {
             Settings.prefs(context).edit().putString("boot_requested_at", Instant.now().toString())

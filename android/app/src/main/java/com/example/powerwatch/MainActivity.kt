@@ -25,6 +25,8 @@ class MainActivity : Activity() {
     private var visible = false
     private var refreshing = false
     private var saving = false
+    private var ecoFlowSetup: EcoFlowSetup? = null
+    private var pendingBlePermission: (() -> Unit)? = null
     @Volatile private var starting = false
     @Volatile private var manualTappedAt: Instant? = null
     private val tick = object : Runnable {
@@ -55,7 +57,9 @@ class MainActivity : Activity() {
                 runCatching {
                     startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 }.onFailure { screen.showConnectionMessage("Android не відкрив налаштування батареї.") }
-            }
+            },
+            onGridSensing = ::setGridSensing,
+            onEcoFlow = { ecoFlowSetup = EcoFlowSetup(this, ::refresh).apply { show() } }
         )
         setContentView(screen)
         if (Build.VERSION.SDK_INT >= 30) {
@@ -75,6 +79,9 @@ class MainActivity : Activity() {
             ui.post {
                 if (!visible) return@post
                 if (Settings.enabled(this) && !MonitorService.monitoringActive) startMonitor()
+                if (Settings.prefs(this).getBoolean(EcoFlowMonitorService.ENABLED,false)) {
+                    EcoFlowMonitorService.start(this)
+                }
                 refresh()
             }
         }
@@ -113,6 +120,60 @@ class MainActivity : Activity() {
         refresh()
     }
 
+    private fun setGridSensing(enabled: Boolean) {
+        val description = if (enabled) "Підтверди, що зарядка Pixel підключена до міської лінії поза резервом."
+            else "Події міської мережі та їх надсилання призупиняться. Збережені записи залишаться в черзі."
+        android.app.AlertDialog.Builder(this)
+            .setTitle(if (enabled) "Увімкнути датчик мережі?" else "Pixel живиться від резерву?")
+            .setMessage(description)
+            .setNegativeButton("Скасувати", null)
+            .setPositiveButton("Підтвердити") { _, _ ->
+                if (!Settings.setGridSensing(this,enabled)) {
+                    screen.showConnectionMessage("Не вдалося зберегти режим живлення.")
+                }
+                refresh()
+            }.show()
+    }
+
+    internal fun withEcoFlowPermission(action: () -> Unit) {
+        val missing = EcoFlowBle.requiredPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) action()
+        else {
+            pendingBlePermission = action
+            requestPermissions(missing.toTypedArray(), ECOFLOW_BLE_REQUEST)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if (requestCode != ECOFLOW_BLE_REQUEST) return
+        val action = pendingBlePermission
+        pendingBlePermission = null
+        if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) action?.invoke()
+        else {
+            Settings.prefs(this).edit().putString(EcoFlowMonitorService.STATUS,"Потрібен дозвіл на Bluetooth").apply()
+            ecoFlowSetup?.refresh()
+            refresh()
+        }
+    }
+
+    internal fun saveEcoFlowRelay(source: String, token: String) {
+        io.execute {
+            val stored = runCatching { EcoFlowRelay.configure(this,source,token) }.isSuccess
+            Settings.prefs(this).edit().putString(EcoFlowMonitorService.DELIVERY,
+                if (stored) "Ключ телеметрії збережено" else "Перевір назву джерела та ключ телеметрії").apply()
+            ui.post {
+                if (!isDestroyed) {
+                    ecoFlowSetup?.refresh()
+                    if (stored && visible && Settings.prefs(this).contains(EcoFlowMonitorService.ADDRESS)) {
+                        EcoFlowMonitorService.start(this,once = true)
+                    }
+                    refresh()
+                }
+            }
+        }
+    }
+
     private fun startMonitor(action: String? = null): Boolean {
         if (action == null) starting = true
         return runCatching {
@@ -127,6 +188,7 @@ class MainActivity : Activity() {
     }
 
     private fun sendNow() {
+        if (!Settings.gridSensing(this)) return
         if (manualTappedAt != null || MonitorService.manualInProgress) return
         manualTappedAt = Instant.now()
         val preferences = Settings.prefs(this)
@@ -225,6 +287,7 @@ class MainActivity : Activity() {
             val preferences = Settings.prefs(this)
             val active = MonitorService.monitoringActive
             val enabled = Settings.enabled(this)
+            val gridSensing = Settings.gridSensing(this)
             val reading = sensorReading(this)
             val lastCapture = preferences.getString("last_measured_at", null)
                 ?: preferences.getString("last_capture", null)?.substringAfter(" · ")
@@ -257,7 +320,7 @@ class MainActivity : Activity() {
             val state = SensorScreenState(
                 monitoringEnabled = enabled,
                 monitoringActive = active,
-                power = reading?.state ?: "UNKNOWN",
+                power = if (gridSensing) reading?.state ?: "UNKNOWN" else "UNKNOWN",
                 batteryPercent = reading?.percent,
                 network = when {
                     networkStatus.captivePortal -> "${networkStatus.transport.label} · потрібен вхід"
@@ -267,7 +330,7 @@ class MainActivity : Activity() {
                 },
                 pending = runCatching { outbox.count().coerceAtMost(Int.MAX_VALUE.toLong()).toInt() }
                     .getOrNull(),
-                measuredAt = timeLabel(lastCapture),
+                measuredAt = if (gridSensing) timeLabel(lastCapture) else "—",
                 acknowledgedAt = timeLabel(preferences.getString("last_sent", null)),
                 lastAttemptAt = timeLabel(preferences.getString("last_attempt", null)),
                 delivery = details.orEmpty(),
@@ -278,14 +341,32 @@ class MainActivity : Activity() {
                     else if (power.isPowerSaveMode) "Енергозбереження увімкнено" else "Звичайний режим Android",
                 notificationAccess = if (notices.areNotificationsEnabled() && !channelBlocked) "Дозволено" else "Вимкнено",
                 bootStatus = boot,
-                monitoringStatus = preferences.getString("monitor_issue", null) ?: if (starting && !active) "Запускається…" else null
+                monitoringStatus = preferences.getString("monitor_issue", null) ?: if (starting && !active) "Запускається…" else null,
+                gridSensing = gridSensing,
+                ecoFlowStatus = ecoFlowSummary()
             )
             ui.post {
                 refreshing = false
                 if (finishedSinceTap && manualTappedAt == tappedAt) manualTappedAt = null
-                if (visible && !isDestroyed) screen.render(state)
+                if (visible && !isDestroyed) {
+                    screen.render(state)
+                    ecoFlowSetup?.refresh()
+                }
             }
         }
+    }
+
+    private fun ecoFlowSummary(): String {
+        val prefs = Settings.prefs(this)
+        val status = prefs.getString(EcoFlowMonitorService.STATUS, "Станцію ще не вибрано").orEmpty()
+        val observed = prefs.getLong(EcoFlowMonitorService.OBSERVED, 0)
+        val percent = prefs.getInt(EcoFlowMonitorService.PERCENT,-1)
+        if (percent !in 0..100 || observed <= 0) return status
+        val time = timeLabel(EcoFlowMonitorService.timeLabel(observed))
+        return if (System.currentTimeMillis() - observed in 0L..EcoFlowMonitorService.FRESH_MS &&
+            status == EcoFlowMonitorService.CHARGE_READ) {
+            "$percent% · $time"
+        } else "$status · останній замір $percent% · $time"
     }
 
     private fun timeLabel(iso: String?): String =
@@ -294,6 +375,7 @@ class MainActivity : Activity() {
     private companion object {
         const val IMPORT_REQUEST = 201
         const val NOTIFICATIONS_REQUEST = 101
+        const val ECOFLOW_BLE_REQUEST = 102
         val DISPLAY_ZONE: ZoneId = ZoneId.of("Europe/Kyiv")
         val DISPLAY_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM · HH:mm:ss")
     }

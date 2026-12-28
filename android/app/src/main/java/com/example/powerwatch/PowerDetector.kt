@@ -7,6 +7,12 @@ internal class PowerDetector(private val debounceMs: Long=12_000) {
     private var pending: Boolean?=null
     private var pendingElapsed=0L
     private var pendingWall=0L
+    fun reset() {
+        confirmed = null
+        pending = null
+        pendingElapsed = 0L
+        pendingWall = 0L
+    }
     fun confirmationDelay(elapsed: Long): Long =
         (debounceMs - (elapsed - pendingElapsed)).coerceAtLeast(1L)
     fun observe(on: Boolean,elapsed: Long,wall: Long): Event? {
