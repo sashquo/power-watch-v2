@@ -26,6 +26,8 @@ class Repository(private val context: Context) {
     private val historyDir=File(context.filesDir,"change-history").apply {mkdirs()}
     val server: String get() = prefs.getString("server", "https://power-watch.power-watch-worker.workers.dev") ?: ""
     private val selection: String get() = prefs.getString("schedule-selection", "default") ?: "default"
+    internal val radiusSelection: String get() = selection
+    internal val radiusSessionExpiresAt: String? get() = prefs.getString("expires", null)
     val connected: Boolean get() = server.isNotBlank() && vault.get("session").isNotBlank()
     private val installId: String get() = prefs.getString("install", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("install", it).commit() }
     private fun file(path: String,origin: String=server,token: String=vault.get("session"),group: String=selection): AtomicFile {
@@ -83,6 +85,7 @@ class Repository(private val context: Context) {
         val result = request("/v1/viewer/pair", "POST", JSONObject().put("code", code.trim()).put("installation_id", installId), origin, "")
         val token = result.getString("token"); require(token.length == 64)
         withContext(Dispatchers.IO) {
+            RadiusSync.reset(context)
             LocalReminders.clear(context);vault.put("session", token); cache.listFiles()?.forEach { it.delete() };historyDir.listFiles()?.forEach {it.delete()}
             prefs.edit().putString("server", origin.trimEnd('/')).putString("expires", result.getString("expires_at")).remove("synced").commit()
         }
@@ -96,6 +99,7 @@ class Repository(private val context: Context) {
     fun selectGroup(group: String) {
         LocalReminders.clear(context)
         synchronized(cacheLock) {
+        if (group != selection) RadiusSync.reset(context)
         prefs.edit().putString("schedule-selection",group).remove("synced").commit()
         cache.listFiles()?.forEach { it.delete() }
         }

@@ -75,8 +75,12 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
             val schedule = repository.request("/v1/schedule")
             val location = repository.request("/v1/viewer/location")
             val group=location.optString("group").takeIf {it!="null"&&it.isNotBlank()}?:""
-            if (mutable.value.group != group) closeChange()
+            if (mutable.value.group != group) {
+                closeChange()
+                RadiusSync.reset(getApplication())
+            }
             mutable.update { it.copy(schedule=schedule,group=group,timeline=it.timeline.takeIf {_ -> it.group==group}) }
+            RadiusSync.enqueue(getApplication())
             refreshChanges()
             val snapshot = mutable.value
             val timeline = repository.request(timelinePath(snapshot))
@@ -297,6 +301,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     } } }
     fun disconnect() { viewModelScope.launch { lock.withLock {
         closeChange()
+        RadiusSync.reset(getApplication())
         try { repository.disconnect(); mutable.value=ViewerState() }
         catch(e: ApiException) { if(e.status==401) { LocalReminders.clear(getApplication());repository.vault.remove("session");mutable.value=ViewerState() } else mutable.update { it.copy(error=errorLabel(e)) } }
         catch(e: Exception) { mutable.update { it.copy(error="Щоб вийти, під’єднайся до інтернету") } }

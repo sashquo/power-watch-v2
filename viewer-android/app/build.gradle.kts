@@ -4,7 +4,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
 android { namespace = "com.example.powerwatchviewer"; compileSdk = 35
  defaultConfig {
-   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 29; versionName = "1.4.6"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 30; versionName = "1.4.7"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
    val location = Properties().apply { rootProject.file("private-location.properties").takeIf { it.exists() }?.inputStream()?.use { load(InputStreamReader(it, Charsets.UTF_8)) } }
    fun literal(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
    buildConfigField("String", "DEFAULT_STREET", literal(location.getProperty("street", "")))
@@ -16,6 +16,7 @@ android { namespace = "com.example.powerwatchviewer"; compileSdk = 35
  buildFeatures { compose = true; buildConfig = true }
 }
 dependencies {
+ implementation("com.garmin.connectiq:ciq-companion-app-sdk:2.2.0@aar")
  implementation(platform("androidx.compose:compose-bom:2024.12.01"))
  androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
  implementation("androidx.activity:activity-compose:1.9.3")

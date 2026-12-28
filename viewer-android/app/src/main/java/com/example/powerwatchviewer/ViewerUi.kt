@@ -2,10 +2,13 @@ package com.example.powerwatchviewer
 
 import android.Manifest
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,11 +24,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -103,6 +109,7 @@ import java.time.Instant
                     Pairing(s, model)
                 } else {
                     DashboardHome(s, model, current, now, onPalette = onPalette)
+                    if (model != null) RadiusSettings()
                     if (s.offline || s.error != null) SyncStrip(s) { model?.refresh() }
                     if (devices.size > 1) {
                         Row(Modifier.horizontalScroll(rememberScrollState()),
@@ -144,6 +151,48 @@ import java.time.Instant
             confirmButton = { TextButton(onClick = { reconnect = false; model?.disconnect() }) { Text("Продовжити") } },
             dismissButton = { TextButton(onClick = { reconnect = false }) { Text("Назад") } }
         )
+    }
+}
+
+@Composable
+private fun RadiusSettings() {
+    val app = LocalContext.current.applicationContext
+    val prefs = remember(app) { RadiusSync.prefs(app) }
+    var enabled by remember(prefs) { mutableStateOf(prefs.getBoolean("enabled", false)) }
+    var status by remember(prefs) { mutableStateOf(prefs.getString("status", null)) }
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            enabled = prefs.getBoolean("enabled", false)
+            status = prefs.getString("status", null)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier.widthIn(max = 440.dp).fillMaxWidth().background(DashboardPanel, shape)
+            .border(1.dp, DashboardLine, shape).padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Графік для Radius", Modifier.weight(1f), color = DashboardText,
+                fontFamily = DashboardDisplay, fontSize = 13.sp)
+            Switch(
+                checked = enabled,
+                modifier = Modifier.semantics { contentDescription = "Графік для Radius" },
+                onCheckedChange = { value ->
+                    if (value) prefs.edit().putBoolean("enabled", true).apply()
+                    else RadiusSync.reset(app)
+                }
+            )
+        }
+        if (enabled) {
+            status?.let {
+                Text(it, color = DashboardMuted, fontFamily = DashboardMono, fontSize = 11.sp)
+            }
+            TextButton(onClick = { RadiusSync.enqueue(app, manual = true) }) {
+                Text("Надіслати зараз", color = dashboardColor("POWER_ON"), fontFamily = DashboardMono)
+            }
+        }
     }
 }
 
