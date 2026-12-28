@@ -66,7 +66,8 @@ class SyncWorker(context: Context, params: WorkerParameters): CoroutineWorker(co
         return try {
             val push=if(PushSupport.available(applicationContext))PushSupport.acquire(applicationContext) else repo.vault.get("push")
             if(push.isNotBlank())repo.request("/v1/viewer/push-token","POST",JSONObject().put("token",push).put("local_reminders",LocalReminders.enabled(applicationContext)))
-            repo.request("/v1/status");repo.request("/v1/schedule")
+            repo.request("/v1/status")
+            RadiusSync.fetchScheduleAfterStatus(applicationContext, repo)
             RadiusSync.enqueue(applicationContext)
             repo.request("/v1/viewer/preferences")
             LocalReminders.rebuild(applicationContext)

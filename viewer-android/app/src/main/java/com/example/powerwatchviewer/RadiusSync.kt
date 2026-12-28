@@ -24,6 +24,18 @@ internal object RadiusSync {
 
     fun prefs(context: Context) = context.getSharedPreferences(JOB, Context.MODE_PRIVATE)
 
+    // /v1/status has already been cached. Preserve the original request failure
+    // for normal Viewer handling, while allowing a healthy sensor to reach Radius.
+    suspend fun fetchScheduleAfterStatus(context: Context, repo: Repository): JSONObject = try {
+        repo.request("/v1/schedule")
+    } catch (e: Exception) {
+        if (e is IOException || e is org.json.JSONException ||
+            (e is ApiException && e.status != 401 && e.status != 403)) {
+            enqueue(context)
+        }
+        throw e
+    }
+
     fun reset(context: Context) = synchronized(gate) {
         val prefs = prefs(context)
         val next = prefs.getLong(GENERATION, 0) + 1
@@ -35,7 +47,7 @@ internal object RadiusSync {
     fun enqueue(context: Context, manual: Boolean = false) = synchronized(gate) {
         val prefs = prefs(context)
         if (!prefs.getBoolean("enabled", false)) return@synchronized
-        if (manual) prefs.edit().putString("status", "Оновлюю графік…").remove("watch_app_version").apply()
+        if (manual) prefs.edit().putString("status", "Оновлюю стан світла й графік…").remove("watch_app_version").apply()
         val request = OneTimeWorkRequestBuilder<RadiusWorker>()
             .setInputData(workDataOf(GENERATION to prefs.getLong(GENERATION, 0), MANUAL to manual))
             .build()
@@ -74,40 +86,49 @@ class RadiusWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val snapshot = if (manual) refresh(repo, scope) else cached(repo)
             if (!isAllowed()) return Result.success()
             val now = Instant.now()
-            val plan = snapshot?.let { (schedule, status) ->
-                runCatching { RadiusPlan.encode(schedule, status, scope.selection, now) }.getOrNull()
+            val update = snapshot?.let { (schedule, status) ->
+                RadiusUpdate.encode(schedule, status, scope.selection, now)
             }
-            if (plan == null) {
-                report("Немає свіжого графіка для черги сенсора")
+            if (update == null) {
+                report("Немає свіжих даних для черги сенсора")
                 return Result.success()
             }
-            val sent = shouldSendRadiusPlan(
-                plan,
-                prefs.getString("sent_revision", null),
-                prefs.getString("sent_fetched_at", null)?.let(Instant::parse),
-                prefs.getString("sent_at", null)?.let(Instant::parse),
-                now,
-                manual
-            )
-            if (!sent) return Result.success()
+            fun previous(key: String) = prefs.getString(key, null)?.let(Instant::parse)
+            val lastObserved = previous("sent_observed_at")
+            val sendReading = update.reading?.shouldSend(prefs.getString("sent_state", null),
+                lastObserved, previous("sent_since")) == true
+            val sendSchedule = update.schedule?.let {
+                shouldSendRadiusPlan(it, prefs.getString("sent_revision", null),
+                    previous("sent_fetched_at"), previous("sent_at"), now, manual)
+            } == true
+            if (!manual && !sendReading && !sendSchedule) return Result.success()
 
-            val link = sendRadiusPlan(applicationContext, plan) { version, send ->
+            val link = sendRadiusUpdate(applicationContext, update) { version, send ->
                 synchronized(RadiusSync.gate) {
-                    if (!isAllowed() || !plan.isCurrent(Instant.now())) return@synchronized false
+                    if (!isAllowed()) return@synchronized false
                     if (version != null) prefs.edit().putInt("watch_app_version", version).apply()
                     send()
                     true
                 }
             }
-            if (link.accepted) {
+            val sent = link.accepted
+            if (sent != null) {
                 synchronized(RadiusSync.gate) {
                     if (isAllowed()) {
                         val acceptedAt = Instant.now().toString()
-                        prefs.edit().putString("sent_revision", plan.revision)
-                            .putString("sent_fetched_at", plan.fetchedAt.toString())
-                            .putString("sent_at", acceptedAt)
-                            .putString("status", "Garmin Connect прийняв графік о " + localTime(acceptedAt))
-                            .apply()
+                        val editor = prefs.edit()
+                        sent.schedule?.let {
+                            editor.putString("sent_revision", it.revision)
+                                .putString("sent_fetched_at", it.fetchedAt.toString())
+                                .putString("sent_at", acceptedAt)
+                        }
+                        sent.reading?.takeIf { lastObserved == null || it.observed >= lastObserved }?.let {
+                            editor.putString("sent_state", it.state)
+                                .putString("sent_observed_at", it.observed.toString())
+                                .putString("sent_since", it.since?.toString())
+                        }
+                        editor.putString("status", "Garmin Connect прийняв ${sent.description} о " +
+                            localTime(acceptedAt)).apply()
                     }
                 }
             } else {
@@ -117,14 +138,14 @@ class RadiusWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             throw e
         } catch (e: ApiException) {
             if (e.status == 401 || e.status == 403) report("Потрібно повторно під’єднати Viewer")
-            else report("Не вдалося оновити графік")
+            else report("Не вдалося оновити дані")
         } catch (_: Exception) {
             report("Перевір зв’язок із Viewer і Garmin Connect")
         }
         return Result.success()
     }
 
-    private suspend fun refresh(repo: Repository, scope: RadiusScope): Pair<JSONObject, JSONObject>? {
+    private suspend fun refresh(repo: Repository, scope: RadiusScope): Pair<JSONObject?, JSONObject>? {
         var status: JSONObject? = null
         return try {
             status = repo.request(STATUS_PATH, origin = scope.origin, token = scope.session, timeoutMillis = 7_000)
@@ -133,14 +154,20 @@ class RadiusWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             schedule to status
         } catch (_: IOException) {
             cached(repo, status)
+        } catch (_: org.json.JSONException) {
+            if (status != null) cached(repo, status) else null
         } catch (e: ApiException) {
-            if (e.status == 408 || e.status == 429 || e.status in 500..599) cached(repo, status) else throw e
+            when {
+                e.status == 401 || e.status == 403 -> throw e
+                status != null || e.status == 408 || e.status == 429 || e.status in 500..599 -> cached(repo, status)
+                else -> throw e
+            }
         }
     }
 
-    private fun cached(repo: Repository, currentStatus: JSONObject? = null): Pair<JSONObject, JSONObject>? {
+    private fun cached(repo: Repository, currentStatus: JSONObject? = null): Pair<JSONObject?, JSONObject>? {
         val status = currentStatus ?: repo.cached(STATUS_PATH) ?: return null
-        val schedule = repo.cached(SCHEDULE_PATH) ?: return null
+        val schedule = repo.cached(SCHEDULE_PATH)
         return schedule to status
     }
 }

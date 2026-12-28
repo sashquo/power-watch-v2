@@ -72,7 +72,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
             val devices = status.optJSONArray("devices")?.objects() ?: emptyList()
             val selected = mutable.value.deviceId.takeIf { id -> devices.any { it.optString("device_id") == id } } ?: devices.firstOrNull()?.optString("device_id") ?: ""
             mutable.update { it.copy(status = status, deviceId = selected) }
-            val schedule = repository.request("/v1/schedule")
+            val schedule = RadiusSync.fetchScheduleAfterStatus(getApplication(), repository)
             val location = repository.request("/v1/viewer/location")
             val group=location.optString("group").takeIf {it!="null"&&it.isNotBlank()}?:""
             if (mutable.value.group != group) {

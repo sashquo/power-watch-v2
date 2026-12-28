@@ -20,25 +20,24 @@ internal fun isRadiusWatch(name: String?): Boolean {
     return Regex("\\bfenix\\s*8\\b").containsMatchIn(normalized.lowercase(Locale.ROOT))
 }
 
-internal data class RadiusLinkResult(val status: String, val accepted: Boolean = false)
+internal data class RadiusLinkResult(val status: String, val accepted: RadiusUpdate? = null)
 
 private const val RADIUS_APP_ID = "f38317848c2541e5a22c2c48fd4cfa51"
 private const val MAX_MESSAGE_BYTES = 16_384
 
-internal suspend fun sendRadiusPlan(
+internal suspend fun sendRadiusUpdate(
     context: Context,
-    plan: RadiusPlan,
+    update: RadiusUpdate,
     authorize: (Int?, () -> Unit) -> Boolean
 ): RadiusLinkResult {
-    if (Serializer.serialize(plan.payload).size > MAX_MESSAGE_BYTES) {
-        return RadiusLinkResult("Графік завеликий для Garmin")
-    }
+    val candidate = if (Serializer.serialize(update.payload).size <= MAX_MESSAGE_BYTES) update
+        else update.readingOnly() ?: return RadiusLinkResult("Графік завеликий для Garmin")
     return withContext(Dispatchers.Main.immediate) {
         val handler = Handler(Looper.getMainLooper())
         val done = CompletableDeferred<RadiusLinkResult>()
         val sdk = ConnectIQ.getInstance(context, ConnectIQ.IQConnectType.WIRELESS)
 
-        fun finish(status: String, accepted: Boolean = false) {
+        fun finish(status: String, accepted: RadiusUpdate? = null) {
             done.complete(RadiusLinkResult(status, accepted))
         }
 
@@ -61,14 +60,17 @@ internal suspend fun sendRadiusPlan(
                     }
                     try {
                         val allowed = authorize(app.version().takeIf { it > 0 }) {
-                            sdk.sendMessage(device, app, plan.payload) { _, _, status ->
-                                if (status == ConnectIQ.IQMessageStatus.SUCCESS) finish("", accepted = true)
-                                else finish("Garmin Connect не прийняв графік")
+                            val fresh = candidate.current(java.time.Instant.now())
+                            if (fresh == null) {
+                                finish("Дані застаріли. Онови Viewer")
+                            } else sdk.sendMessage(device, app, fresh.payload) { _, _, status ->
+                                if (status == ConnectIQ.IQMessageStatus.SUCCESS) finish("", fresh)
+                                else finish("Garmin Connect не прийняв дані")
                             }
                         }
                         if (!allowed) finish("Передавання вже неактуальне")
                     } catch (_: Exception) {
-                        finish("Не вдалося передати графік")
+                        finish("Не вдалося передати дані")
                     }
                 }
             })

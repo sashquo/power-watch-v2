@@ -174,11 +174,11 @@ private fun RadiusSettings() {
             .border(1.dp, DashboardLine, shape).padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Графік для Radius", Modifier.weight(1f), color = DashboardText,
+            Text("Світло й графік для Radius", Modifier.weight(1f), color = DashboardText,
                 fontFamily = DashboardDisplay, fontSize = 13.sp)
             Switch(
                 checked = enabled,
-                modifier = Modifier.semantics { contentDescription = "Графік для Radius" },
+                modifier = Modifier.semantics { contentDescription = "Світло й графік для Radius" },
                 onCheckedChange = { value ->
                     if (value) prefs.edit().putBoolean("enabled", true).apply()
                     else RadiusSync.reset(app)

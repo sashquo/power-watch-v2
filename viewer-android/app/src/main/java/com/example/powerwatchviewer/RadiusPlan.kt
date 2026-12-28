@@ -18,7 +18,7 @@ internal data class RadiusPlan(
     companion object {
         private const val TIMEZONE = "Europe/Kyiv"
         private const val OUTAGE = "ScheduleApplies"
-        private val groupPattern = Regex("[0-9]{1,4}(\\.[0-9]{1,3})?")
+        internal val groupPattern = Regex("[0-9]{1,4}(\\.[0-9]{1,3})?")
         private val scheduleStates = mapOf(
             OUTAGE to "ACTIVE",
             "NoOutages" to "NoOutages",
@@ -26,7 +26,7 @@ internal data class RadiusPlan(
             "EmergencyShutdowns" to "SUSPENDED"
         )
 
-        /** This is the entire Viewer-to-Radius wire format. */
+        /** Keep the schedule readable by Radius 8.9. */
         fun encode(plan: JSONObject, status: JSONObject, selection: String, now: Instant): RadiusPlan {
             val group = plan.getString("group")
             val statusSchedule = status.getJSONObject("schedule")
@@ -72,7 +72,7 @@ internal data class RadiusPlan(
                 }
                 datesWithSlots.add(slot.date)
             }
-            require(days.filterValues { it == OUTAGE }.keys == datesWithSlots)
+            require(slots.size <= 96 && days.filterValues { it == OUTAGE }.keys == datesWithSlots)
 
             val payload = mapOf(
                 "radius" to 1,
