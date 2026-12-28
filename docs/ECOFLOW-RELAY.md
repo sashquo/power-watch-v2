@@ -6,7 +6,7 @@
 
 | Джерело | Що можна отримати | Що перевірити на станції |
 | --- | --- | --- |
-| USB HID, локальний Linux-хост із Network UPS Tools (NUT) | Лише змінні, які NUT реально читає з підключеної станції | Розпізнавання моделі драйвером, доступні змінні, їхні одиниці й частоту оновлення |
+| USB HID, локальний Linux або Windows із Network UPS Tools (NUT) | Змінні, які NUT читає з підключеної станції | Прив’язку драйвера, доступні змінні, їхні одиниці й частоту оновлення |
 | Власний MQTT-брокер або Home Assistant із джерелом телеметрії | Вимірювання, які вже доступні в авторизованому джерелі й публікуються у вказаний topic | Модель, правильність перетворення одиниць і поведінку при втраті джерела |
 | Власний лічильник або UPS-монітор | Напруга, стан мережі чи потужність у тій точці, де виконано вимірювання | Що вимірюється саме потрібний вхід або вихід та чи моніторинг працює під час відключення |
 
@@ -60,11 +60,21 @@ EcoFlow позначає USB HID на порту **USB‑C 140 Вт** модел
 
 ### Локальний NUT
 
-На Linux-хості з налаштованим `upsd` і доступним у `PATH` клієнтом `upsc` встановіть `ECOFLOW_NUT_UPS` у локальне ім’я UPS, `ECOFLOW_WORKER_URL` у HTTPS-адресу Worker та задайте `ECOFLOW_RELAY_SOURCE_ID` і `ECOFLOW_RELAY_TOKEN`. З директорії `server/collector` виконайте `node nut-provider.js --once` для разової перевірки або `node nut-provider.js` для тривалого читання. Інтервал `ECOFLOW_NUT_POLL_SECONDS` за замовчуванням становить 60 с, допустимі значення від 15 до 120 с.
+Колектор потребує Node.js 24 або новішого й читає `upsd` на тому самому комп’ютері через `127.0.0.1:3493`. Задайте локальне ім’я UPS у `ECOFLOW_NUT_UPS`. Якщо клієнта немає в `PATH`, задайте повний шлях у `ECOFLOW_NUT_UPSC`. За замовчуванням колектор шукає `upsc.exe` на Windows і `upsc` на інших ОС.
+
+З директорії `server/collector` виконайте `node nut-provider.js --check`. Команда виводить нормалізований локальний замір без токена, SQLite чи запиту до Worker. У цьому режимі `grid_present` має значення `null`, а отримані від NUT прапорці доступні в `extra.nut.status`. Для передавання замірів задайте HTTPS-адресу Worker в `ECOFLOW_WORKER_URL`, а також `ECOFLOW_RELAY_SOURCE_ID` і `ECOFLOW_RELAY_TOKEN`. Виконайте `node nut-provider.js --once` для одного надсилання або `node nut-provider.js` для тривалого читання. Токен передавайте через приватне оточення процесу. Інтервал `ECOFLOW_NUT_POLL_SECONDS` за замовчуванням становить 60 с, допустимі значення від 15 до 120 с.
 
 Для тривалого запуску задайте `ECOFLOW_NUT_SPOOL_DIR` як наявну приватну папку на постійному диску. SQLite-черга вміщує до 10 000 спостережень або 64 МіБ. Під час втрати інтернету збір триває, а після відновлення записи надсилаються зі своїм початковим часом вимірювання. Для кожної станції та черги запустіть один процес.
 
 Адаптер читає змінні локального NUT. `ECOFLOW_NUT_AC_IS_GRID=true` дозволяє передати сигнал про мережу після перевірки, що стани NUT `OL` і `OB` відповідають міській мережі на вашому вході. Щоб використати цей сигнал, окремо увімкніть `ECOFLOW_AC_IS_GRID` на Worker після тієї самої перевірки.
+
+#### Windows
+
+У перевірці власника DELTA 3 Max Plus NUT 2.8.5 прочитав `battery.charge`, `ups.status` і `battery.runtime` через libusb після прив’язки WinUSB до HID-інтерфейсу `MI_00` пристрою `3746:FFFF`. Для `usbhid-ups` залиште цей перевірений драйвер і стандартний режим libusb. [NUT на Windows](https://networkupstools.org/docs/qa-guide.chunked/_prerequisites_for_building_nut_on_different_oses.html), [usbhid-ups 2.8.5](https://networkupstools.org/historic/v2.8.5/docs/man/usbhid-ups.html)
+
+1. В окремій теці конфігурації NUT створіть секцію `[ecoflow]` у `ups.conf` з параметрами `driver = usbhid-ups`, `port = auto`, `vendorid = 3746` та `productid = ffff`, кожен на окремому рядку. В `upsd.conf` задайте єдиний рядок `LISTEN 127.0.0.1 3493`. Залиште `upsd.users` без користувачів із правами керування і не додавайте вхідне правило Windows Firewall. [ups.conf](https://networkupstools.org/historic/v2.8.5/docs/man/ups.conf.html), [upsd.conf](https://networkupstools.org/historic/v2.8.5/docs/man/upsd.conf.html), [upsd.users](https://networkupstools.org/historic/v2.8.5/docs/man/upsd.users.html)
+2. Для пробного запуску задайте однакову теку `NUT_CONFPATH` у двох консолях і запустіть `usbhid-ups.exe -a ecoflow -F` та `upsd.exe -F` у різних консолях. Використовуйте повні шляхи до програм зі своєї інсталяції. Перевірте `upsc.exe ecoflow@127.0.0.1`, а потім `node nut-provider.js --check` із `ECOFLOW_NUT_UPS=ecoflow`. Публікуючи діагностику `upsc.exe`, приховуйте серійний номер. [Драйвер NUT](https://networkupstools.org/historic/v2.8.5/docs/man/nutupsdrv.html), [upsd](https://networkupstools.org/historic/v2.8.5/docs/man/upsd.html), [upsc](https://networkupstools.org/docs/man/upsc.html)
+3. Для фонового запуску використайте Планувальник завдань Windows або служби, які запускають окремо лише драйвер, `upsd` і колектор. Використовуйте однакові `NUT_CONFPATH` і, якщо задано, `NUT_STATEPATH` для драйвера й `upsd`. Дозвольте перезапуск після збою і тривалу роботу під час живлення від батареї. Пропустіть запуск через обгортку `nut.exe` в режимах `standalone` чи `netserver`, бо вони запускають `upsmon` для автоматичного вимкнення. Після перезавантаження перевірте читання `upsc.exe` і свіжий замір у Worker. [Режими NUT](https://networkupstools.org/historic/v2.8.5/docs/man/nut.conf.html), [Параметри Планувальника](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset)
 
 ## HTTPS-контракт приймання
 

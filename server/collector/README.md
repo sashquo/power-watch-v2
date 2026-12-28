@@ -41,6 +41,12 @@ Use this mode when an authorized source already publishes telemetry to a broker 
 
 A producer publishes just the JSON measurement, for example `{"observed_at":"2026-12-28T10:00:00Z","metrics":{"battery_soc_pct":78,"ac_input_w":0,"output_total_w":41},"online":true}`. Set `observed_at` to the actual measurement time in UTC. Optional `extra` carries bounded device fields, and an explicit offline reading uses `"online":false` and empty `metrics`. Use broker QoS 1 if disconnected readings need to survive. See the [EcoFlow relay setup and field rules](../../docs/ECOFLOW-RELAY.md).
 
+## Local NUT source
+
+With Node.js 24 or later and `upsd` listening on `127.0.0.1:3493`, set `ECOFLOW_NUT_UPS` to the configured UPS name. The default NUT client is `upsc.exe` on Windows and `upsc` elsewhere. Set `ECOFLOW_NUT_UPSC` to its absolute path if it is outside `PATH`.
+
+Run `node nut-provider.js --check` for one sanitized local reading without a relay token. Once the local read succeeds, set `ECOFLOW_WORKER_URL`, `ECOFLOW_RELAY_SOURCE_ID` and `ECOFLOW_RELAY_TOKEN`. Run `node nut-provider.js --once` to send one reading or `node nut-provider.js` for continuous collection. Follow the [Windows setup](../../docs/ECOFLOW-RELAY.md#windows) for the read-only driver and server.
+
 ## Spool and recovery
 
 Each incoming telemetry frame accepted by the selected provider is queued in a local SQLite transaction before acknowledgement. QoS 1 publishes flagged by the broker as duplicate can be identified using a bounded receipt cache for the current broker session. Delivery uses stable per-sample IDs so HTTP retries can be deduplicated by the Worker. The collector removes a batch only after the Worker acknowledges the entire batch. Identical reports with distinct identities are preserved. Disconnected reports may be lost with QoS 0 or when the broker expires a session.

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { basename, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -12,6 +12,7 @@ const MAX_POLL_SECONDS = 120;
 const MAX_RETRY_DELAY_MS = 60 * 60_000;
 const MAX_PENDING_AGE_MS = (7 * 24 * 60 - 1) * 60_000;
 const DELIVERY_INTERVAL_MS = 5_000;
+const upscName = process.platform === 'win32' ? 'upsc.exe' : 'upsc';
 const nutName = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$/;
 const sourceIdPattern = /^[a-z][a-z0-9-]{2,47}$/;
 const tokenPattern = /^[a-zA-Z0-9_-]{32,128}$/;
@@ -49,8 +50,7 @@ export function nutConfigFromEnv(env) {
   if (!sourceIdPattern.test(sourceId ?? '') || !tokenPattern.test(token ?? '') || token === env.ECOFLOW_INGEST_TOKEN) {
     throw new Error('invalid_relay_credentials');
   }
-  const ups = env.ECOFLOW_NUT_UPS;
-  if (!nutName.test(ups ?? '')) throw new Error('invalid_nut_ups_name');
+  const {ups,upsc} = nutLocalConfig(env);
   const interval = env.ECOFLOW_NUT_POLL_SECONDS ?? '60';
   const seconds = Number(interval);
   if (!/^\d+$/.test(interval) || seconds < MIN_POLL_SECONDS || seconds > MAX_POLL_SECONDS) {
@@ -59,10 +59,23 @@ export function nutConfigFromEnv(env) {
   const spoolScope = createHash('sha256').update(JSON.stringify([worker.origin, sourceId, ups])).digest('hex');
   return {
     endpoint: new URL('/internal/ecoflow/relay', worker).href,
-    sourceId, token, ups, intervalMs: seconds * 1000,
+    sourceId, token, ups, upsc, intervalMs: seconds * 1000,
     spoolScope, spool:resolve(env.ECOFLOW_NUT_SPOOL_DIR || '.', `ecoflow-nut-${spoolScope}.sqlite`),
     acIsGrid: env.ECOFLOW_NUT_AC_IS_GRID === 'true'
   };
+}
+
+function nutLocalConfig(env) {
+  const ups = env.ECOFLOW_NUT_UPS;
+  if (!nutName.test(ups ?? '')) throw new Error('invalid_nut_ups_name');
+  const upsc = env.ECOFLOW_NUT_UPSC ?? upscName;
+  if (!validUpsc(upsc)) throw new Error('invalid_nut_upsc_path');
+  return {ups,upsc};
+}
+
+function validUpsc(command) {
+  return command === upscName || (typeof command === 'string' && !command.includes('\0') &&
+    isAbsolute(command) && basename(command).toLowerCase() === upscName);
 }
 
 function number(value, min = -Infinity, max = Infinity) {
@@ -132,12 +145,13 @@ export function nutSample(stdout, observedAt, acIsGrid = false) {
   };
 }
 
-export async function readNut(ups, signal, exec = runFile) {
+export async function readNut(ups, signal, {exec = runFile, command = upscName} = {}) {
   if (!nutName.test(ups ?? '')) throw new Error('invalid_nut_ups_name');
+  if (!validUpsc(command)) throw new Error('invalid_nut_upsc_path');
   try {
-    const {stdout} = await exec('upsc', [`${ups}@127.0.0.1`], {
-      encoding:'utf8', timeout:8_000, maxBuffer:64 * 1024, signal,
-      env:{PATH:process.env.PATH,LC_ALL:'C'}
+    const {stdout} = await exec(command, [`${ups}@127.0.0.1`], {
+      encoding:'utf8', timeout:8_000, maxBuffer:64 * 1024, signal, windowsHide:true,
+      env:{PATH:process.env.PATH, SystemRoot:process.env.SystemRoot, LC_ALL:'C'}
     });
     return stdout;
   } catch (error) {
@@ -181,7 +195,7 @@ export const relayNutSample = (config, sample, signal, request = fetch) =>
   sendNutRequest(config,[sample],signal,request);
 
 async function sampleFromNut(config, signal, read, now) {
-  const output = await read(config.ups,signal);
+  const output = await read(config.ups,signal,{command:config.upsc});
   return {id:randomUUID(),...nutSample(output,now(),config.acIsGrid)};
 }
 
@@ -267,7 +281,13 @@ export async function runNut(config, spool, stop, options = {}) {
 }
 
 async function main(args) {
-  if (args.length > 1 || args.some(arg => arg !== '--once')) throw new Error('invalid_nut_command');
+  if (args.length > 1 || args.some(arg => !['--once','--check'].includes(arg))) throw new Error('invalid_nut_command');
+  if (args[0] === '--check') {
+    const {ups,upsc} = nutLocalConfig(process.env);
+    const output = await readNut(ups,undefined,{command:upsc});
+    console.info(JSON.stringify(nutSample(output,Date.now())));
+    return;
+  }
   const config = nutConfigFromEnv(process.env);
   const stop = new AbortController();
   process.once('SIGINT',() => stop.abort());

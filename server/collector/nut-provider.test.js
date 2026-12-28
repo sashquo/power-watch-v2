@@ -28,6 +28,7 @@ test('config fixes the relay path and local UPS name, validates secrets and poll
   assert.equal(nutConfigFromEnv({...environment,ECOFLOW_RELAY_TOKEN:'a'.repeat(40)}).spool,config.spool);
   assert.throws(() => nutConfigFromEnv({...environment, ECOFLOW_NUT_UPS:'ups@other-host'}),/invalid_nut_ups_name/);
   assert.throws(() => nutConfigFromEnv({...environment, ECOFLOW_NUT_UPS:'-l'}),/invalid_nut_ups_name/);
+  assert.throws(() => nutConfigFromEnv({...environment, ECOFLOW_NUT_UPSC:'./upsc'}),/invalid_nut_upsc_path/);
   assert.throws(() => nutConfigFromEnv({...environment, ECOFLOW_RELAY_SOURCE_ID:'Host_1'}),/invalid_relay_credentials/);
   assert.throws(() => nutConfigFromEnv({...environment, ECOFLOW_WORKER_URL:'http://power.test'}),/invalid_worker_origin/);
   assert.throws(() => nutConfigFromEnv({...environment, ECOFLOW_WORKER_URL:'https://user:pass@power.test'}),/invalid_worker_origin/);
@@ -116,17 +117,30 @@ test('invalid and ambiguous data is dropped, failed snapshots never refresh onli
 });
 
 test('invokes only upsc against loopback without passing the relay token to the child process', async () => {
-  const output = await readNut('my-ups',undefined,async (command,args,options) => {
-    assert.equal(command,'upsc');
+  const name = process.platform === 'win32' ? 'upsc.exe' : 'upsc';
+  const path = join(tmpdir(),'NUT with spaces',name);
+  const output = await readNut('my-ups',undefined,{command:path, exec:async (command,args,options) => {
+    assert.equal(command,path);
     assert.deepEqual(args,['my-ups@127.0.0.1']);
     assert.equal(options.env.ECOFLOW_RELAY_TOKEN,undefined);
     assert.equal(options.timeout,8000);
+    assert.equal(options.windowsHide,true);
     return {stdout:'ups.status: OL',stderr:'upsc diagnostic'};
-  });
+  }});
   assert.equal(output,'ups.status: OL');
-  await assert.rejects(readNut('my-ups',undefined,async () => {
+  await assert.rejects(readNut('my-ups',undefined,{exec:async (command) => {
+    assert.equal(command,name);
     throw Object.assign(new Error('filepath or secret stderr'),{code:'ENOENT'});
-  }), {message:'upsc_unavailable'});
+  }}), {message:'upsc_unavailable'});
+});
+
+test('normalizes the verified DELTA 3 Max Plus report with grid opt-in held separately', () => {
+  const output = 'battery.charge: 98\r\nbattery.runtime: 41700\r\nbattery.voltage: 13.0\r\nups.status: OB DISCHRG';
+  assert.deepEqual(nutSample(output,observedAt).metrics,{
+    battery_soc_pct:98, battery_voltage_v:13, discharge_remaining_min:695,
+    battery_direction:1, grid_present:null
+  });
+  assert.equal(nutSample(output,observedAt,true).metrics.grid_present,false);
 });
 
 test('relay posts the bounded typed sample, disables redirects and forwards retry hints', async () => {
