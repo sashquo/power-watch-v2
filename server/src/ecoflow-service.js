@@ -3,6 +3,7 @@ import {selectedGroup, defaultGroup, matchesScheduleGroup} from './locations.js'
 import {kyivDate, mergeIntervals} from './schedule.js';
 import {bearer, equal, session} from './security.js';
 import {createEcoFlowClient, ecoFlowBrokerOptions, validEcoFlowSerial} from './ecoflow-transport.js';
+import {RELAY_DEVICE, RELAY_MODEL, RELAY_PATH, validRelaySource, RelayInputError, relaySample} from './ecoflow-relay.js';
 import {
   ingestEcoFlow, getEcoFlowLatest, readEcoFlowHistory, readEcoFlowEvents, recordEcoFlowState,
   recordEcoFlowDiagnostic, readEcoFlowDiagnostics, claimEcoFlowJob, deferEcoFlowJob,
@@ -31,7 +32,10 @@ const iso = value => new Date(value).toISOString();
 const numericTime = value => value == null ? NaN : Date.parse(value);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isEnabled = env => env.ECOFLOW_ENABLED === 'true';
-const meta = () => ({api_version: 1, mode: 'shadow', device_id: DEVICE});
+const provider = env => env.ECOFLOW_PROVIDER ?? 'official';
+const isRelay = env => provider(env) === 'relay';
+const activeDevice = env => isRelay(env) ? RELAY_DEVICE : DEVICE;
+const meta = env => ({api_version: 1, mode: 'shadow', device_id: activeDevice(env), provider: provider(env)});
 const privateKey = /(?:serial|token|secret|password|ssid|accesskey|email|address|latitude|longitude|macaddress)|(^|[./:_-])(sn|devicesn|devicename|bssid|mac|account|credential|location|gps)(?=$|[./:_-])/i;
 
 class InputError extends Error {}
@@ -48,6 +52,15 @@ function utc(value) {
 }
 
 function fieldOptions(env) {
+  if (isRelay(env)) return {
+    mapping: Object.fromEntries(Object.keys(ECOFLOW_FIELD_CATALOG).map(name => [
+      name, name === 'grid_present' ? {path: '/metrics/grid_present'} : '/metrics/' + name
+    ])),
+    mappingEvidence: 'relay_contract_device_unverified',
+    acIsGrid: env.ECOFLOW_AC_IS_GRID === 'true',
+    staleAfterMs: FRESH,
+    nominalCapacityWh: 2048
+  };
   const input = env.ECOFLOW_FIELD_MAP;
   let mapping = {};
   if (input) {
@@ -81,11 +94,20 @@ function fieldOptions(env) {
   };
 }
 
-function collectorAllowed(request, env) {
-  const token = env.ECOFLOW_INGEST_TOKEN;
+function validCollectorToken(token, env) {
   return typeof token === 'string' && /^[a-zA-Z0-9_-]{32,128}$/.test(token) &&
-    token !== env.DEVICE_TOKEN && token !== env.ADMIN_TOKEN && token !== env.VIEWER_TOKEN &&
-    equal(bearer(request), token);
+    token !== env.DEVICE_TOKEN && token !== env.ADMIN_TOKEN && token !== env.VIEWER_TOKEN;
+}
+
+function collectorAllowed(request, env, relay) {
+  const token = relay ? env.ECOFLOW_RELAY_TOKEN : env.ECOFLOW_INGEST_TOKEN;
+  return validCollectorToken(token, env) &&
+    !(relay && token === env.ECOFLOW_INGEST_TOKEN) && equal(bearer(request), token);
+}
+
+function relayConfigured(env) {
+  return validRelaySource(env.ECOFLOW_RELAY_SOURCE_ID) && validCollectorToken(env.ECOFLOW_RELAY_TOKEN, env) &&
+    env.ECOFLOW_RELAY_TOKEN !== env.ECOFLOW_INGEST_TOKEN;
 }
 
 function makeClient(env) {
@@ -137,8 +159,15 @@ function ingestSample(sample, env, now) {
   };
 }
 
-function stateFor(latest, options, now) {
+function fieldsAfterOffline(latest) {
   const fields = latest?.fields ?? {};
+  return latest?.relay_offline_at ? Object.fromEntries(Object.entries(fields).filter(([, field]) =>
+    field.observed_at > latest.relay_offline_at
+  )) : fields;
+}
+
+function stateFor(latest, options, now) {
+  const fields = fieldsAfterOffline(latest);
   const availabilityAt = latest?.online_observed_at;
   const at = availabilityAt && availabilityAt > (latest.observed_at ?? '') ? availabilityAt : latest?.observed_at;
   const freshness = now - numericTime(availabilityAt);
@@ -156,16 +185,20 @@ function viewerState(state, serial) {
   return {...state, metrics};
 }
 
-async function project(db, options, now) {
-  const latest = await getEcoFlowLatest(db, DEVICE);
+async function project(db, deviceId, options, now) {
+  const latest = await getEcoFlowLatest(db, deviceId);
   if (!latest) return;
-  await recordEcoFlowState(db, DEVICE, stateFor(latest, options, now), {revision: latest.revision, now});
+  await recordEcoFlowState(db, deviceId, stateFor(latest, options, now), {revision: latest.revision, now});
 }
 
 async function handleCollector(request, env, respond, path) {
-  if (!collectorAllowed(request, env)) return respond({error: 'unauthorized'}, 401);
+  const relay = path === RELAY_PATH;
+  if (!collectorAllowed(request, env, relay)) return respond({error: 'unauthorized'}, 401);
   if (!isEnabled(env)) return respond({error: 'ecoflow_disabled'}, 404);
-  if (!validEcoFlowSerial(env.ECOFLOW_SERIAL)) return respond({error: 'ecoflow_not_configured'}, 503);
+  if (provider(env) !== (relay ? 'relay' : 'official')) return respond({error: 'not_found'}, 404);
+  if (!(relay ? relayConfigured(env) : validEcoFlowSerial(env.ECOFLOW_SERIAL))) {
+    return respond({error: 'ecoflow_not_configured'}, 503);
+  }
   if (path === COLLECTOR_CREDENTIALS) {
     if (request.method !== 'GET') return respond({error: 'method_not_allowed'}, 405);
     try {
@@ -183,7 +216,6 @@ async function handleCollector(request, env, respond, path) {
       return response;
     }
   }
-  if (path !== COLLECTOR_INGEST) return respond({error: 'not_found'}, 404);
   if (request.method !== 'POST') return respond({error: 'method_not_allowed'}, 405);
 
   const now = Date.now();
@@ -194,13 +226,14 @@ async function handleCollector(request, env, respond, path) {
     if (!Array.isArray(document?.samples) || document.samples.length < 1 || document.samples.length > 24) {
       throw new InputError('invalid_batch');
     }
+    if (relay && document.source_id !== env.ECOFLOW_RELAY_SOURCE_ID) throw new InputError('invalid_relay_source');
     options = fieldOptions(env);
     // Validate the entire input before any packet is committed.
-    samples = document.samples.map(sample => ingestSample(sample, env, now));
+    samples = document.samples.map(sample => relay ? relaySample(sample, now, utc, PACKET_MAX) : ingestSample(sample, env, now));
   } catch (error) {
-    const reason = error instanceof InputError || error.message === 'payload_too_large'
+    const reason = error instanceof InputError || error instanceof RelayInputError || error.message === 'payload_too_large'
       ? error.message : 'invalid_json';
-    const status = reason === 'payload_too_large' || reason === 'sample_too_large' ? 413
+    const status = ['payload_too_large', 'sample_too_large', 'invalid_packet_size'].includes(reason) ? 413
       : reason === 'invalid_field_map' ? 503 : 400;
     return respond({error: reason}, status);
   }
@@ -210,10 +243,10 @@ async function handleCollector(request, env, respond, path) {
     const result = await ingestEcoFlow(env.DB, sample);
     if (result.inserted) inserted++;
     if (result.inserted && result.projectionOmitted) await recordEcoFlowDiagnostic(env.DB, {
-      kind:'ingest', code:'raw_only_large_projection', source:sample.source, deviceId:DEVICE, at:now
+      kind:'ingest', code:'raw_only_large_projection', source:sample.source, deviceId:sample.deviceId, at:now
     });
     // Also heals projection if a prior request stored the packet before losing its response.
-    if (!sample.retained) await project(env.DB, options, now);
+    if (!sample.retained) await project(env.DB, sample.deviceId, options, now);
   }
   return respond({accepted: samples.length, inserted});
 }
@@ -277,6 +310,7 @@ async function recordFailure(db, kind, source, error, at = Date.now()) {
 function pointStream(items, options) {
   let online = null;
   let onlineAt = null;
+  let offlineAt = null;
   const fields = Object.create(null);
   const points = [];
   for (const item of items) {
@@ -286,12 +320,14 @@ function pointStream(items, options) {
       online = item.online;
       onlineAt = clock;
     }
+    if (item.source === 'relay' && item.online === false) offlineAt = clock;
     for (const [path, value] of Object.entries(item.fields)) {
       const previous = fields[path];
       if (previous?.observed_at === clock && numericTime(previous.received_at) > received) continue;
       fields[path] = {value, observed_at: clock, received_at: item.received_at, source: item.source};
     }
-    points.push(stateFor({fields, observed_at: clock, online, online_observed_at: onlineAt}, options, numericTime(clock)));
+    points.push(stateFor({fields, observed_at: clock, online, online_observed_at: onlineAt,
+      relay_offline_at:offlineAt}, options, numericTime(clock)));
   }
   return points;
 }
@@ -301,8 +337,11 @@ async function readViewer(request, env, respond, route) {
   if (!viewer) return respond({error: 'unauthorized'}, 401);
   if (request.method !== 'GET') return respond({error: 'method_not_allowed'}, 405);
   if (!isEnabled(env)) return respond({error: 'ecoflow_disabled'}, 404);
+  if (!['official', 'relay'].includes(provider(env))) return respond({error: 'ecoflow_not_configured'}, 503);
+  const deviceId = activeDevice(env);
+  const relay = isRelay(env);
   const url = new URL(request.url);
-  if (url.searchParams.has('device_id') && url.searchParams.get('device_id') !== DEVICE) {
+  if (url.searchParams.has('device_id') && url.searchParams.get('device_id') !== deviceId) {
     return respond({error: 'unknown_device'}, 404);
   }
   const now = Date.now();
@@ -311,26 +350,32 @@ async function readViewer(request, env, respond, route) {
   catch { return respond({error:'invalid_field_map'},503); }
 
   if (route === 'telemetry' || route === 'status' || route === 'autonomy') {
-    const latest = await getEcoFlowLatest(env.DB, DEVICE);
+    const latest = await getEcoFlowLatest(env.DB, deviceId);
     const state = stateFor(latest, options, now);
     if (route === 'status') {
-      const diagnostics = await readEcoFlowDiagnostics(env.DB, DEVICE, {limit: 12});
-      return respond({...meta(), model: MODEL, configured: validEcoFlowSerial(env.ECOFLOW_SERIAL),
+      const diagnostics = await readEcoFlowDiagnostics(env.DB, deviceId, {limit: 12});
+      return respond({...meta(env), model: relay ? RELAY_MODEL : MODEL,
+        configured: relay ? relayConfigured(env) : validEcoFlowSerial(env.ECOFLOW_SERIAL),
         state: viewerState(state, env.ECOFLOW_SERIAL), diagnostics});
     }
     if (route === 'telemetry') {
-      return respond({...meta(), state: viewerState(state, env.ECOFLOW_SERIAL),
+      const fields = withoutPrivateFields(fieldsAfterOffline(latest), env.ECOFLOW_SERIAL);
+      const current = relay ? Object.fromEntries(Object.entries(fields).filter(([, field]) => {
+        const age = now - numericTime(field.observed_at);
+        return state.quality.fresh && age >= 0 && age <= FRESH;
+      })) : fields;
+      return respond({...meta(env), state: viewerState(state, env.ECOFLOW_SERIAL),
         projection_truncated: latest?.fields_truncated ?? false,
         projection_dropped_fields: latest?.fields_dropped_count ?? 0,
-        fields: withoutPrivateFields(latest?.fields ?? {}, env.ECOFLOW_SERIAL)});
+        fields: current});
     }
-    const window = await loadEcoFlowAggregationWindow(env.DB, DEVICE, {
+    const window = await loadEcoFlowAggregationWindow(env.DB, deviceId, {
       from: iso(now - HOUR), to: iso(now), lookbackMs: FRESH
     });
     const history = pointStream(window.items, options);
     const expected = state.grid === 'GRID_OFF' ? await restorationAt(env, viewer, now) : null;
     const points = state.observed_at ? [...history.filter(point => point.observed_at !== state.observed_at), state] : history;
-    return respond({...meta(), estimate: computeEcoFlowAutonomy(points, {
+    return respond({...meta(env), estimate: computeEcoFlowAutonomy(points, {
       now, plannedRestorationAt: expected, nominalCapacityWh: options.nominalCapacityWh
     }), history_truncated: window.truncated});
   }
@@ -342,8 +387,8 @@ async function readViewer(request, env, respond, route) {
   if (route === 'events' || route === 'history') {
     let page;
     try {
-      page = route === 'events' ? await readEcoFlowEvents(env.DB, DEVICE, query)
-        : await readEcoFlowHistory(env.DB, DEVICE, {...query, withPayload: false});
+      page = route === 'events' ? await readEcoFlowEvents(env.DB, deviceId, query)
+        : await readEcoFlowHistory(env.DB, deviceId, {...query, withPayload: false});
     } catch (error) {
       if (error.message === 'invalid_ecoflow_cursor') return respond({error: 'invalid_cursor'}, 400);
       throw error;
@@ -355,28 +400,28 @@ async function readViewer(request, env, respond, route) {
     if (route === 'history') for (const row of items) {
       row.fields = Object.fromEntries(Object.entries(row.fields).map(([key, field]) => [key, field.value]));
     }
-    return respond({...meta(), from: query.from, to: query.to, items, next_cursor: page.next_cursor});
+    return respond({...meta(env), from: query.from, to: query.to, items, next_cursor: page.next_cursor});
   }
 
   const {from, to} = query;
   if (numericTime(to) - numericTime(from) <= 3 * HOUR) {
     const lookaheadMs = Math.min(FRESH, Math.max(0, now - numericTime(to)));
-    const local = await loadEcoFlowAggregationWindow(env.DB, DEVICE, {from, to, lookbackMs: FRESH, lookaheadMs});
+    const local = await loadEcoFlowAggregationWindow(env.DB, deviceId, {from, to, lookbackMs: FRESH, lookaheadMs});
     if (!local.truncated) {
-      return respond({...meta(), from,to, resolution: 'samples',
+      return respond({...meta(env), from,to, resolution: 'samples',
         statistics: computeEcoFlowAnalytics(pointStream(local.items, options), {from, to, maxGapMs: FRESH})});
     }
   }
   const wholeHours = {from:iso(Math.ceil(numericTime(from) / HOUR) * HOUR),
     to:iso(Math.floor(numericTime(to) / HOUR) * HOUR)};
   const hours = wholeHours.from < wholeHours.to
-    ? await readEcoFlowAggregates(env.DB, DEVICE, {...wholeHours, limit: 744}) : [];
-  return respond({...meta(), from, to, resolution: 'hour', hours,
+    ? await readEcoFlowAggregates(env.DB, deviceId, {...wholeHours, limit: 744}) : [];
+  return respond({...meta(env), from, to, resolution: 'hour', hours,
     statistics: combineEcoFlowHourlyAnalytics(hours, wholeHours)});
 }
 
 export async function ecoFlowRoute(request, env, respond, path) {
-  if (path === COLLECTOR_INGEST || path === COLLECTOR_CREDENTIALS) {
+  if (path === COLLECTOR_INGEST || path === COLLECTOR_CREDENTIALS || path === RELAY_PATH) {
     return handleCollector(request, env, respond, path);
   }
   if (!path.startsWith('/v1/ecoflow/')) return null;
@@ -417,7 +462,7 @@ async function poll(env, options, now) {
     if (online !== null) {
       await ingestEcoFlow(env.DB, {deviceId: DEVICE, source: 'rest', observedAt: iso(now), receivedAt: iso(now),
         payload: {online}, fields: {}, online, timestampBasis: 'received'});
-      await project(env.DB, options, now);
+      await project(env.DB, DEVICE, options, now);
       if (!online) return;
     }
     const body = await client.getAllQuota(env.ECOFLOW_SERIAL);
@@ -428,7 +473,7 @@ async function poll(env, options, now) {
     if (result.inserted && result.projectionOmitted) await recordEcoFlowDiagnostic(env.DB, {
       kind:'poll', code:'raw_only_large_projection', source:'rest', deviceId:DEVICE, at:now
     });
-    await project(env.DB, options, Date.now());
+    await project(env.DB, DEVICE, options, Date.now());
   } catch (error) {
     await recordFailure(env.DB, 'poll', 'rest', error, now);
     if (upstreamStatus(error) === 429 || error?.retryAfterMs) {
@@ -439,22 +484,23 @@ async function poll(env, options, now) {
   }
 }
 
-async function aggregate(env, options, now) {
+async function aggregate(env, deviceId, options, now) {
   const db = env.DB;
   const edge = iso(Math.floor((now - FRESH) / HOUR) * HOUR);
-  const dirty = await listEcoFlowDirtyHours(db, DEVICE, {before: edge, limit: 4});
+  const dirty = await listEcoFlowDirtyHours(db, deviceId, {before: edge, limit: 4});
   for (const bucket of dirty) {
     const from = bucket.from ?? bucket.hour_start;
     const to = iso(numericTime(from) + HOUR);
-    const window = await loadEcoFlowAggregationWindow(db, DEVICE, {from, to, lookbackMs:FRESH, lookaheadMs:FRESH});
+    const window = await loadEcoFlowAggregationWindow(db, deviceId, {from, to, lookbackMs:FRESH, lookaheadMs:FRESH});
     const statistics = window.truncated ? {status:'sample_limit'} :
       computeEcoFlowAnalytics(pointStream(window.items, options), {from, to, maxGapMs:FRESH});
-    await putEcoFlowAggregate(db, DEVICE, {from, to, statistics, dirtyRevision: bucket.revision});
+    await putEcoFlowAggregate(db, deviceId, {from, to, statistics, dirtyRevision: bucket.revision});
   }
 }
 
 export async function runEcoFlowCron(env, now = Date.now()) {
-  if (!isEnabled(env)) return;
+  if (!isEnabled(env) || !['official', 'relay'].includes(provider(env))) return;
+  const deviceId = activeDevice(env);
   let options;
   try { options = fieldOptions(env); }
   catch {
@@ -463,8 +509,10 @@ export async function runEcoFlowCron(env, now = Date.now()) {
     }
     return;
   }
-  await poll(env, options, now);
-  await project(env.DB, options, now);
-  if (await claimEcoFlowJob(env.DB, 'aggregate', {now, intervalMs: 5 * MINUTE})) await aggregate(env, options, now);
+  if (!isRelay(env)) await poll(env, options, now);
+  await project(env.DB, deviceId, options, now);
+  if (await claimEcoFlowJob(env.DB, 'aggregate_' + deviceId, {now, intervalMs: 5 * MINUTE})) {
+    await aggregate(env, deviceId, options, now);
+  }
   if (await claimEcoFlowJob(env.DB, 'retention', {now, intervalMs: 5 * MINUTE})) await pruneEcoFlow(env.DB, {now});
 }

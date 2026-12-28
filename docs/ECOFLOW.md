@@ -2,6 +2,8 @@
 
 Інтеграція збирає телеметрію однієї станції під ідентифікатором `delta-3-max`. За замовчуванням `ECOFLOW_ENABLED=false`. У shadow mode Android Sensor лишається джерелом фактичної історії та сповіщень Power Watch, а EcoFlow має власні дані, події та аналітику.
 
+Для DELTA 3 Max Plus із власним джерелом телеметрії є [окрема інструкція relay](ECOFLOW-RELAY.md).
+
 ## Джерела та права
 
 - Worker підписує офіційні EU GET-запити до `api-e.ecoflow.com`. `/iot-open/sign/device/quota/all` отримує доступні квоти станції, `/iot-open/sign/device/list` перевіряє прив’язку SN і доступність, `/iot-open/sign/certification` видає облікові дані брокера. У коді відсутні запити керування станцією. [Офіційний EU Developer Portal](https://developer-eu.ecoflow.com/us/document/generalInfo)

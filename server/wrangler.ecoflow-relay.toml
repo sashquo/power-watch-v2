@@ -1,0 +1,20 @@
+name = "power-watch-ecoflow-relay"
+main = "src/ecoflow-worker.js"
+compatibility_date = "2026-09-01"
+workers_dev = true
+preview_urls = false
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+ECOFLOW_ENABLED = "true"
+ECOFLOW_PROVIDER = "relay"
+ECOFLOW_RELAY_SOURCE_ID = "home-ups"
+ECOFLOW_AC_IS_GRID = "false"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "power-watch-ecoflow-relay"
+database_id = "609e2cb7-8139-4459-bec9-26752876e6b9"
+migrations_dir = "migrations"

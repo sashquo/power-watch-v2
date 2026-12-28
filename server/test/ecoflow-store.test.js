@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
 import {TestDB} from './database.js';
 import {
   claimEcoFlowJob,deferEcoFlowJob,getEcoFlowLatest,getEcoFlowState,ingestEcoFlow,listEcoFlowDevices,
@@ -15,6 +17,104 @@ const before=start-60_000;
 const observed=start+1_000;
 const archive=(db,fields,opts={})=>ingestEcoFlow(db,{deviceId,source:'mqtt',observedAt:observed,
   receivedAt:observed+1_000,payload:{params:fields},fields,online:null,...opts});
+
+test('relay migration preserves an existing foreign-key-aware database and its publication clocks', async () => {
+  const db = new DatabaseSync(':memory:');
+  const migration = name => readFileSync(new URL('../migrations/' + name + '.sql',import.meta.url),'utf8');
+  const stamp = ms => new Date(ms).toISOString();
+  try {
+    db.exec(migration('0009_ecoflow_telemetry'));
+    db.prepare('INSERT INTO ecoflow_devices(device_id,created_at) VALUES(?,?)').run(deviceId,hour);
+    const insert = db.prepare(
+      'INSERT INTO ecoflow_telemetry (id,device_id,source,observed_at,received_at,timestamp_basis,online,retained,fields_json) VALUES(?,?,?,?,?,?,?,?,?)'
+    );
+    insert.run('rest-first',deviceId,'rest',hour,hour,'received',1,0,'{"legacy":4}');
+    insert.run('mqtt-second',deviceId,'mqtt',stamp(observed),stamp(observed),'vendor',1,0,'{"newest":[1,2]}');
+    db.prepare('INSERT INTO ecoflow_raw_payloads(id,received_at,payload_json) VALUES(?,?,?)')
+      .run('mqtt-second',stamp(observed),'{"params":{"newest":[1,2]}}');
+    db.prepare('INSERT INTO ecoflow_state VALUES(?,?,?,?)').run(deviceId,2,stamp(observed),'{"grid":"GRID_UNKNOWN"}');
+    const snapshot = db.prepare('SELECT * FROM ecoflow_latest WHERE device_id=?');
+    const dirty = db.prepare('SELECT * FROM ecoflow_dirty_hours ORDER BY bucket_start');
+    const beforeLatest = snapshot.get(deviceId);
+    const beforeDirty = dirty.all();
+    assert.equal(beforeLatest.revision,2);
+    db.exec('BEGIN;');
+    db.exec(migration('0010_ecoflow_relay_provenance'));
+    db.exec('COMMIT;');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+    assert.deepEqual({...snapshot.get(deviceId)},{...beforeLatest,relay_observed_at:null,relay_offline_at:null});
+    assert.deepEqual(dirty.all(),beforeDirty);
+    assert.equal(db.prepare('SELECT revision FROM ecoflow_state WHERE device_id=?').get(deviceId).revision,2);
+    assert.equal(db.prepare('SELECT COUNT(*) AS total FROM ecoflow_telemetry').get().total,2);
+    assert.equal(db.prepare('SELECT payload_json FROM ecoflow_raw_payloads WHERE id=?').get('mqtt-second').payload_json,
+      '{"params":{"newest":[1,2]}}');
+    assert.throws(() => insert.run('wrong-proof',deviceId,'relay',hour,hour,'vendor',1,0,'{}'),/CHECK constraint/);
+    db.prepare('DELETE FROM ecoflow_telemetry WHERE id=?').run('mqtt-second');
+    assert.equal(db.prepare('SELECT COUNT(*) AS total FROM ecoflow_raw_payloads').get().total,0);
+  } finally {
+    db.close();
+  }
+});
+
+test('relay observations preserve their origin, UTC evidence and per-station model', async () => {
+  const db = new TestDB();
+  const plus = 'delta-3-max-plus';
+  const opts = {deviceId:plus,model:'DELTA 3 Max Plus',source:'relay',timestampBasis:'relay',eventId:'relay-1'};
+  const first = await archive(db,{battery:51},opts);
+  assert.equal(first.inserted,true);
+  assert.equal((await archive(db,{battery:51},{...opts,receivedAt:observed+2_000})).inserted,false);
+  const status = await archive(db,{}, {...opts,eventId:'relay-2',online:false,
+    observedAt:observed+2_000,receivedAt:observed+3_000});
+  const latest = await getEcoFlowLatest(db,plus);
+  const field = latest.fields.battery;
+  assert.equal(latest.revision,2);
+  assert.equal(latest.source,'relay');
+  assert.equal(latest.mqtt_observed_at,null);
+  assert.equal(latest.rest_observed_at,null);
+  assert.equal(latest.relay_observed_at,new Date(observed).toISOString());
+  assert.equal(latest.relay_offline_at,new Date(observed+2_000).toISOString());
+  assert.equal(latest.online,false);
+  assert.equal(latest.online_observation_id,status.id);
+  assert.equal(field.source,'relay');
+  assert.equal(field.timestamp_basis,'relay');
+  assert.equal(field.value,51);
+  const range = {from:hour,to:nextHour};
+  const history = await readEcoFlowHistory(db,plus,range);
+  assert.deepEqual(history.items.map(({source,timestamp_basis}) => [source,timestamp_basis]),[['relay','relay'],['relay','relay']]);
+  assert.deepEqual(history.items.at(-1).payload,{params:{battery:51}});
+  await assert.rejects(archive(db,{battery:99},{...opts,model:'DELTA 3 Max',eventId:'conflict'}),
+    /ecoflow_device_model_mismatch/);
+  await assert.rejects(archive(db,{battery:99},{...opts,timestampBasis:'vendor',eventId:'bad-provenance'}),
+    /invalid_ecoflow_observation/);
+  const window = await loadEcoFlowAggregationWindow(db,plus,range);
+  assert.deepEqual(window.items.map(({id,source}) => [id,source]),[[first.id,'relay'],[status.id,'relay']]);
+  assert.equal((await listEcoFlowDirtyHours(db,plus,{before:nextHour})).at(-1).revision,status.id);
+  await archive(db,{battery:1});
+  assert.deepEqual((await listEcoFlowDevices(db)).map(({device_id,model}) => [device_id,model]),
+    [[deviceId,'DELTA 3 Max'],[plus,'DELTA 3 Max Plus']]);
+});
+
+test('late relay disconnect sets a durable field cutoff without rewinding a newer online signal', async () => {
+  const db = new TestDB();
+  const stamp = ms => new Date(ms).toISOString();
+  const plus = 'delta-3-max-plus';
+  const report = (fields, time, received, extra = {}) => archive(db,fields,{
+    deviceId:plus,model:'DELTA 3 Max Plus',source:'relay',timestampBasis:'relay',
+    observedAt:time,receivedAt:received,...extra
+  });
+  await report({soc:51},observed,observed+1_000,{online:true});
+  await report({output:120},observed+3_000,observed+4_000,{online:true});
+  await report({},observed+1_000,observed+5_000,{online:false});
+  await report({},observed,observed+6_000,{online:false});
+  await report({},observed+5_000,observed+7_000,{online:false,retained:true});
+  const latest = await getEcoFlowLatest(db,plus);
+  assert.equal(latest.online,true);
+  assert.equal(latest.online_observed_at,stamp(observed+3_000));
+  assert.equal(latest.relay_observed_at,stamp(observed+3_000));
+  assert.equal(latest.relay_offline_at,stamp(observed+1_000));
+  assert.ok(latest.fields.soc.observed_at < latest.relay_offline_at);
+  assert.ok(latest.fields.output.observed_at > latest.relay_offline_at);
+});
 
 test('Oversized field expansion preserves the raw snapshot without making its readings current', async () => {
   const db = new TestDB();

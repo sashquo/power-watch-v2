@@ -50,7 +50,6 @@ async function publish(fields, channel='quota') {
 }
 
 try {
-  Date.now = () => clock;
   globalThis.fetch = async (url, options) => {
     upstreamCalls++;
     assert.equal(url.hostname,'api-e.ecoflow.com');
@@ -64,6 +63,7 @@ try {
 
   const {code} = await request('/v1/admin/pairing-code',{token:adminToken,body:{},expected:201});
   const {token} = await request('/v1/viewer/pair',{body:{code,installation_id:randomUUID()},expected:201});
+  Date.now = () => clock;
   const viewer = path => request('/v1/ecoflow/'+path,{token});
   const status = async () => (await viewer('status')).state;
   assert.equal((await status()).availability,'DEVICE_UNKNOWN');

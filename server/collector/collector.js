@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {boundedText} from '../src/body.js';
 import {ecoFlowBrokerOptions,validEcoFlowSerial} from '../src/ecoflow-transport.js';
 import {openSpool,SAMPLE_BYTES} from './spool.js';
+import {relayConfigFromEnv,relaySampleFromPacket} from './relay-provider.js';
 
 const DAY = 86_400_000;
 const MAX_BACKFILL = 7 * DAY;
@@ -14,9 +15,13 @@ const MINUTE = 60_000;
 const FLUSH_INTERVAL_MS = 5000;
 const MAX_BACKOFF_MS = 60_000;
 const strictUtf8 = new TextDecoder('utf-8', {fatal:true});
+const relayPacketErrors = new Set(['invalid_relay_sample','invalid_timestamp','invalid_packet_size']);
 
 export function configFromEnv(env) {
   if (env.ECOFLOW_ENABLED !== 'true') return null;
+  const provider = env.ECOFLOW_COLLECTOR_PROVIDER ?? 'official';
+  if (provider === 'relay') return relayConfigFromEnv(env);
+  if (provider !== 'official') throw new Error('invalid_collector_provider');
   let worker;
   try { worker = new URL(env.POWER_WATCH_ORIGIN); } catch { throw new Error('invalid_worker_origin'); }
   if (worker.protocol !== 'https:' || worker.pathname !== '/' || worker.username || worker.password ||
@@ -71,12 +76,24 @@ export function makeWorkerClient(config, fetchImpl = fetch, now = Date.now) {
     return parsed;
   }
   return {
+    packetErrors:config.provider === 'relay' ? relayPacketErrors : null,
     async credentials(signal) {
+      if (config.provider === 'relay') return config.broker;
       return ecoFlowBrokerOptions(await request('/internal/ecoflow/mqtt-credentials', signal));
     },
     async send(rows, signal) {
-      const body = '{"samples":[' + rows.map(row => row.sample_json).join(',') + ']}';
-      const response = await request('/internal/ecoflow/ingest', signal, body);
+      const relay = config.provider === 'relay';
+      const body = relay ? JSON.stringify({
+        source_id:config.sourceId,
+        samples:rows.map(row => {
+          const {id, observed_at, metrics, extra, online, channel, spool_scope} = JSON.parse(row.sample_json);
+          if (channel !== 'relay' || spool_scope !== config.spoolScope) {
+            throw new BridgeError('relay_spool_scope_mismatch');
+          }
+          return {id, observed_at, metrics, extra, online};
+        }),
+      }) : '{"samples":[' + rows.map(row => row.sample_json).join(',') + ']}';
+      const response = await request(relay ? '/internal/ecoflow/relay' : '/internal/ecoflow/ingest', signal, body);
       if (response?.accepted !== rows.length) throw new BridgeError('worker_invalid_ack');
     },
   };
@@ -117,7 +134,8 @@ function publishDiagnostics(log, event, error) {
 export function mqttSession({config, broker, spool, signal, log, connect, now = Date.now}) {
   if (signal.aborted) return Promise.resolve(0);
   const base = '/open/' + broker.account + '/' + config.serial;
-  const topics = new Map([[base + '/quota','quota'],[base + '/status','status']]);
+  const relay = config.provider === 'relay';
+  const topics = new Map(relay ? [[config.topic, 'relay']] : [[base + '/quota','quota'],[base + '/status','status']]);
   return new Promise(resolveSession => {
     let started = null;
     let subscriptionTimer;
@@ -164,13 +182,15 @@ export function mqttSession({config, broker, spool, signal, log, connect, now = 
     });
     client.handleMessage = (packet, done) => {
       const channel = topics.get(packet.topic);
-      if (channel === undefined) {
+      if (channel === undefined || (relay && packet.retain === true)) {
         done();
         return;
       }
       try {
         // Do not ACK QoS 1 until the frame and its receipt are committed to the spool.
-        const {sample, packetInfo, issue} = sampleFromPacket(config.serial, channel, packet, now());
+        const {sample, packetInfo, issue} = relay
+          ? relaySampleFromPacket(config, packet, now())
+          : sampleFromPacket(config.serial, channel, packet, now());
         const result = spool.append(sample, packetInfo, issue);
         if (result !== 'queued' && result !== 'duplicate') {
           log('spool_packet_quarantined', {code:result,limit:SAMPLE_BYTES});
@@ -213,7 +233,10 @@ export async function deliverBatch({worker, spool, signal, log, pause}, rows) {
   try {
     await worker.send(rows, signal);
   } catch (error) {
-    if (signal.aborted || (error.status !== 413 && error.remoteCode !== 'timestamp_out_of_range')) throw error;
+    const invalidPacket = worker.packetErrors?.has(error.remoteCode) === true;
+    if (signal.aborted || (error.status !== 413 && error.remoteCode !== 'timestamp_out_of_range' && !invalidPacket)) {
+      throw error;
+    }
     if (rows.length > 1) {
       const split = Math.floor(rows.length / 2);
       await pause(FLUSH_INTERVAL_MS, signal);
@@ -222,7 +245,7 @@ export async function deliverBatch({worker, spool, signal, log, pause}, rows) {
       await deliverBatch({worker,spool,signal,log,pause}, rows.slice(split));
       return;
     }
-    spool.quarantine(rows[0], error.status === 413 ? 'worker_packet_too_large' : 'timestamp_out_of_range');
+    spool.quarantine(rows[0], error.status === 413 ? 'worker_packet_too_large' : error.remoteCode);
     log('spool_packet_quarantined');
     return;
   }

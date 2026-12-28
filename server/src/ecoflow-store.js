@@ -61,11 +61,13 @@ async function observationId(deviceId,source,observedAt,wireId,online,retained,p
 }
 
 export async function ingestEcoFlow(db,{
-  deviceId,source,observedAt,receivedAt=Date.now(),payload,fields,online=null,timestampBasis='received',
+  deviceId,model='DELTA 3 Max',source,observedAt,receivedAt=Date.now(),payload,fields,online=null,timestampBasis='received',
   retained=false,eventId=null
 }) {
   expectSlug(deviceId);
-  if (!['rest','mqtt'].includes(source) || !['vendor','received'].includes(timestampBasis) ||
+  if (typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,79}$/.test(model) || model.trim() !== model ||
+      !['rest','mqtt','relay'].includes(source) || !['vendor','received','relay'].includes(timestampBasis) ||
+      (source === 'relay') !== (timestampBasis === 'relay') ||
       (typeof online !== 'boolean' && online !== null) || typeof retained !== 'boolean' ||
       (eventId !== null && (typeof eventId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(eventId))) ||
       !isRecord(fields) || !isRecord(payload)) throw new Error('invalid_ecoflow_observation');
@@ -83,7 +85,10 @@ export async function ingestEcoFlow(db,{
   const effectiveOnline=retained || projectionOmitted || online === null ? null : Number(online);
   const id=await observationId(deviceId,source,observed,eventId,effectiveOnline,retained,payloadText,fieldsText);
   const [,snapshot]=await db.batch([
-    db.prepare('INSERT INTO ecoflow_devices(device_id,created_at) VALUES(?,?) ON CONFLICT DO NOTHING').bind(deviceId,received),
+    db.prepare(
+      'INSERT INTO ecoflow_devices(device_id,model,created_at) VALUES(?,?,?) '+
+      'ON CONFLICT(device_id) DO UPDATE SET model=excluded.model WHERE ecoflow_devices.model<>excluded.model'
+    ).bind(deviceId,model,received),
     db.prepare('INSERT INTO ecoflow_telemetry(id,device_id,source,observed_at,received_at,timestamp_basis,online,retained,fields_json) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING')
       .bind(id,deviceId,source,observed,received,timestampBasis,effectiveOnline,Number(retained),fieldsText),
     db.prepare('INSERT INTO ecoflow_raw_payloads(id,received_at,payload_json) SELECT id,received_at,? FROM ecoflow_telemetry WHERE id=? AND received_at=? ON CONFLICT DO NOTHING')

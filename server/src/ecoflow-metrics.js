@@ -35,11 +35,23 @@ export const ECOFLOW_FIELD_CATALOG = Object.freeze({
   grid_present: {path:null,type:'boolean',unit:null},
   ac_input_voltage_v: {path:null,type:'number',unit:'V'},
   ac_input_frequency_hz: {path:null,type:'number',unit:'Hz'},
+  ac_input_current_a: {path:null,type:'number',unit:'A'},
+  ac_output_voltage_v: {path:null,type:'number',unit:'V'},
+  ac_output_frequency_hz: {path:null,type:'number',unit:'Hz'},
+  ac_output_current_a: {path:null,type:'number',unit:'A'},
+  usb_output_w: {path:null,type:'number',unit:'W'},
+  pv_1_input_w: {path:null,type:'number',unit:'W'},
+  pv_2_input_w: {path:null,type:'number',unit:'W'},
+  load_pct: {path:null,type:'number',unit:'%'},
   battery_power_w: {path:null,type:'number',unit:'W',note:'Positive means discharge, negative means charge.'},
+  battery_voltage_v: {path:null,type:'number',unit:'V'},
+  battery_current_a: {path:null,type:'number',unit:'A'},
+  battery_remaining_wh: {path:null,type:'number',unit:'Wh'},
   battery_temperature_c: {path:null,type:'number',unit:'°C'},
   battery_health_pct: {path:null,type:'number',unit:'%'},
   full_capacity_wh: {path:null,type:'number',unit:'Wh'},
   battery_cycle_count: {path:null,type:'integer',unit:'cycles'},
+  extra_battery_count: {path:null,type:'unsigned',unit:'packs'},
   battery_state_code: {path:null,type:'integer',unit:null},
   operating_mode: {path:null,type:'scalar',unit:null},
   bypass_active: {path:null,type:'boolean',unit:null},
@@ -123,6 +135,11 @@ function decode(value, definition, rule, name) {
   return number;
 }
 
+export function decodeEcoFlowMetric(name, value) {
+  if (!Object.hasOwn(ECOFLOW_FIELD_CATALOG, name)) return undefined;
+  return decode(value, ECOFLOW_FIELD_CATALOG[name], null, name);
+}
+
 function evidence(fields, paths, observedAt, now, staleAfterMs, trustRest = true) {
   let best = null;
   for (const path of paths) {
@@ -146,7 +163,7 @@ function evidence(fields, paths, observedAt, now, staleAfterMs, trustRest = true
 // Online denotes recent observability, and is independent of proof of mains.
 export function normalizeEcoFlow(fields = {}, {
   observedAt, now = Date.now(), online = null, staleAfterMs = DEFAULT_ECOFLOW_MAX_GAP_MS,
-  mapping = {}, acIsGrid = false, trustRestGrid = true
+  mapping = {}, acIsGrid = false, trustRestGrid = true, mappingEvidence = ECOFLOW_MODEL_EVIDENCE
 } = {}) {
   const time = millis(now) ?? Date.now();
   const sampleAt = millis(observedAt);
@@ -205,7 +222,7 @@ export function normalizeEcoFlow(fields = {}, {
       grid_evidence:gridEvidence,
       battery_evidence:conflict ? 'conflicting' : direction !== BATTERY_UNKNOWN ? 'reported'
         : inferred !== BATTERY_UNKNOWN ? 'signed_battery_power' : null,
-      field_mapping_evidence:ECOFLOW_MODEL_EVIDENCE
+      field_mapping_evidence:mappingEvidence
     }
   };
 }
@@ -395,6 +412,8 @@ export function computeEcoFlowAnalytics(samples, {from, to, maxGapMs = DEFAULT_E
   const outputPoints = metricPoints(ordered,'output_total_w');
   const output = powerSeries(outputPoints,options);
   const input = powerSeries(metricPoints(ordered,'input_total_w'),options);
+  const acInput = powerSeries(metricPoints(ordered,'ac_input_w'),options);
+  const acOutput = powerSeries(metricPoints(ordered,'ac_output_w'),options);
   const battery = powerSeries(metricPoints(ordered,'battery_power_w'),options,finite);
   return {
     from:iso(start),to:iso(stop),
@@ -402,6 +421,8 @@ export function computeEcoFlowAnalytics(samples, {from, to, maxGapMs = DEFAULT_E
     energy_wh:output.wh,energy_kwh:output.wh == null ? null : output.wh/1000,
     load:{average_w:output.average_w,peak_w:output.peak_w,coverage_seconds:output.coverage_seconds},
     input:{energy_wh:input.wh,average_w:input.average_w,peak_w:input.peak_w,coverage_seconds:input.coverage_seconds},
+    ac_input:{energy_wh:acInput.wh,average_w:acInput.average_w,peak_w:acInput.peak_w,coverage_seconds:acInput.coverage_seconds},
+    ac_output:{energy_wh:acOutput.wh,average_w:acOutput.average_w,peak_w:acOutput.peak_w,coverage_seconds:acOutput.coverage_seconds},
     discharge:{
       average_w:averagePower(battery.discharge_wh,battery.discharging_seconds),
       charge_w:averagePower(battery.charge_wh,battery.charging_seconds),
@@ -471,6 +492,13 @@ export function combineEcoFlowHourlyAnalytics(hours, {from,to} = {}) {
     combined.input.energy_wh = sumMeasured(combined.input.energy_wh,value.input.energy_wh);
     combined.input.peak_w = peakMeasured(combined.input.peak_w,value.input.peak_w);
     combined.input.coverage_seconds += value.input.coverage_seconds;
+    for (const key of ['ac_input','ac_output']) {
+      const reading = value[key];
+      if (!reading) continue;
+      combined[key].energy_wh = sumMeasured(combined[key].energy_wh,reading.energy_wh);
+      combined[key].peak_w = peakMeasured(combined[key].peak_w,reading.peak_w);
+      combined[key].coverage_seconds += reading.coverage_seconds;
+    }
     combined.discharge.energy_wh = sumMeasured(combined.discharge.energy_wh,value.discharge.energy_wh);
     combined.discharge.charge_energy_wh = sumMeasured(combined.discharge.charge_energy_wh,value.discharge.charge_energy_wh);
     combined.discharge.coverage_seconds += value.discharge.coverage_seconds;
@@ -492,6 +520,9 @@ export function combineEcoFlowHourlyAnalytics(hours, {from,to} = {}) {
   combined.energy_kwh = combined.energy_wh == null ? null : combined.energy_wh/1000;
   combined.load.average_w = averagePower(combined.energy_wh,combined.load.coverage_seconds);
   combined.input.average_w = averagePower(combined.input.energy_wh,combined.input.coverage_seconds);
+  for (const key of ['ac_input','ac_output']) {
+    combined[key].average_w = averagePower(combined[key].energy_wh,combined[key].coverage_seconds);
+  }
   combined.discharge.average_w = averagePower(combined.discharge.energy_wh,combined.discharge.discharging_seconds);
   combined.discharge.charge_w = averagePower(combined.discharge.charge_energy_wh,combined.discharge.charging_seconds);
   combined.discharge.soc_pct_per_hour = combined.discharge.soc_net_decline_pct > 0

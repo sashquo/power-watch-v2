@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import handler from '../src/index.js';
+import relayWorker from '../src/ecoflow-worker.js';
 import {runEcoFlowCron} from '../src/ecoflow-service.js';
 import {TestDB} from './database.js';
 
@@ -59,6 +60,128 @@ test('EcoFlow is off unless enabled, and Viewer, Sensor and collector scopes rem
   assert.equal(status.headers.get('cache-control'),'no-store');
   assert.equal((await status.json()).state.availability,'DEVICE_UNKNOWN');
   assert.equal((await request(config, '/v1/status', token)).status,200);
+});
+
+test('Relay accepts a dedicated feed and does not mix it with official or Sensor data', async t => {
+  const config = env();
+  const secret = 'r'.repeat(48);
+  Object.assign(config, {ECOFLOW_PROVIDER:'relay', ECOFLOW_RELAY_TOKEN:secret, ECOFLOW_RELAY_SOURCE_ID:'station-home',
+    ECOFLOW_ACCESS_KEY:'fixture-key', ECOFLOW_SECRET_KEY:'fixture-secret', ECOFLOW_AC_IS_GRID:'true'});
+  const token = await pair(config);
+  const at = Date.now() - 180_000;
+  const publish = (samples, credential = secret, source = 'station-home') =>
+    request(config, internal + '/relay', credential, {method:'POST', body:{source_id:source, samples}});
+  const get = async route => (await request(config, viewer + route, token)).json();
+  const sample = (offset, metrics, extra = {}) => ({observed_at:iso(at + offset), metrics, ...extra});
+  const first = sample(0, {battery_soc_pct:83, ac_input_w:0, output_total_w:200, battery_direction:1,
+    discharge_remaining_min:120, usb_output_w:8, battery_remaining_wh:1450}, {
+    extra:{future:{numeric:42, nested:[{token:'fixture-private', watts:5}]}, serial:'fixture-private'}
+  });
+  assert.equal((await publish([first], sensor)).status,401);
+  assert.equal((await publish([first], token)).status,401);
+  assert.equal((await publish([first], collector)).status,401);
+  assert.equal((await publish([first], secret, 'other-station')).status,400);
+  assert.equal((await request(config, internal + '/mqtt-credentials', collector)).status,404);
+  assert.equal((await publish([first, sample(100, {battery_soc_pct:105})])).status,400);
+  assert.equal(await count(config,'ecoflow_telemetry'),0);
+  assert.equal((await publish([sample(360_000, {battery_soc_pct:80})])).status,400);
+  assert.deepEqual(await (await publish([first,first])).json(),{accepted:2,inserted:1});
+  const status = await get('/status');
+  assert.equal(status.provider,'relay');
+  assert.equal(status.device_id,'delta-3-max-plus');
+  assert.equal(status.configured,true);
+  assert.equal(status.state.grid,'GRID_UNKNOWN');
+  assert.equal(status.state.metrics.battery_remaining_wh,1450);
+  assert.equal(status.state.quality.field_mapping_evidence,'relay_contract_device_unverified');
+  assert.equal(status.state.quality.metric_sources.battery_soc_pct.source,'relay');
+  assert.equal((await get('/autonomy')).estimate.estimated_minutes,120);
+  const raw = await config.DB.prepare('SELECT payload_json FROM ecoflow_raw_payloads').first();
+  assert.deepEqual(JSON.parse(raw.payload_json).extra.future.nested,[{watts:5}]);
+  assert.ok(!raw.payload_json.includes('fixture-private'));
+  assert.equal((await get('/telemetry')).fields['/extra/future/numeric'].value,42);
+
+  const second = sample(60_000, {grid_present:false, output_total_w:300, ac_output_w:200});
+  const third = sample(120_000, {grid_present:false, output_total_w:400, ac_output_w:280});
+  assert.equal((await publish([second,third,sample(30_000, {output_total_w:250})])).status,200);
+  const telemetry = await get('/telemetry');
+  assert.equal(telemetry.state.grid,'GRID_OFF');
+  assert.equal(telemetry.state.metrics.output_total_w,400);
+  assert.equal(telemetry.state.quality.metric_times.battery_soc_pct,first.observed_at);
+  const series = await get('/analytics?from='+first.observed_at+'&to='+iso(at+130_000));
+  assert.equal(series.statistics.energy_wh,10);
+  assert.deepEqual(series.statistics.ac_output,{energy_wh:4,average_w:240,peak_w:280,coverage_seconds:60});
+  assert.equal(series.statistics.outages[0].confirmed_seconds,60);
+  const history = await get('/history?limit=2');
+  assert.equal(history.items.length,2);
+  assert.ok(history.next_cursor);
+  assert.ok(history.items.every(item => item.source === 'relay' && item.timestamp_basis === 'relay'));
+
+  const offline = sample(135_000, {}, {online:false});
+  assert.equal((await publish([offline])).status,200);
+  const lost = await get('/telemetry');
+  assert.equal(lost.state.availability,'DEVICE_OFFLINE');
+  assert.equal(lost.state.grid,'GRID_UNKNOWN');
+  assert.deepEqual(lost.fields,{});
+  const recovered = sample(150_000, {grid_present:true, battery_soc_pct:80, battery_direction:2,
+    charge_remaining_min:30});
+  assert.equal((await publish([recovered])).status,200);
+  assert.equal((await get('/status')).state.grid,'GRID_ON');
+  assert.equal((await get('/telemetry')).state.metrics.output_total_w,null);
+  assert.equal((await get('/telemetry')).fields['/metrics/output_total_w'],undefined);
+  assert.equal((await get('/autonomy')).estimate.charging_eta_minutes,30);
+  const calls = t.mock.method(globalThis,'fetch', async () => { throw new Error('unexpected_upstream'); });
+  await runEcoFlowCron(config, at+900_000);
+  assert.equal(calls.mock.callCount(),0);
+  assert.equal(await count(config,'device_state'),0);
+  assert.equal(await count(config,'events'),0);
+});
+
+test('Relay expires individual fields and rejects misconfigured or disabled ingress', async () => {
+  const config = env();
+  const secret = 'r'.repeat(48);
+  Object.assign(config,{ECOFLOW_PROVIDER:'relay',ECOFLOW_RELAY_TOKEN:secret,ECOFLOW_RELAY_SOURCE_ID:'station-home'});
+  const token = await pair(config);
+  const sample = (age, metrics) => ({observed_at:iso(Date.now()-age), metrics});
+  const publish = samples => request(config,internal+'/relay',secret,{method:'POST',
+    body:{source_id:'station-home',samples}});
+  config.ECOFLOW_ENABLED = 'false';
+  assert.equal((await publish([sample(1000,{battery_soc_pct:50})])).status,404);
+  config.ECOFLOW_ENABLED = 'true';
+  config.ECOFLOW_RELAY_SOURCE_ID = 'bad source';
+  assert.equal((await publish([sample(1000,{battery_soc_pct:50})])).status,503);
+  config.ECOFLOW_RELAY_SOURCE_ID = 'station-home';
+  assert.equal((await publish([sample(360_000,{battery_soc_pct:50})])).status,200);
+  const stale = await (await request(config,viewer+'/telemetry',token)).json();
+  assert.equal(stale.state.availability,'DEVICE_OFFLINE');
+  assert.equal(stale.state.metrics.battery_soc_pct,null);
+  assert.deepEqual(stale.fields,{});
+  assert.equal((await publish([sample(1000,{ac_input_w:0,grid_present:false})])).status,200);
+  const partial = await (await request(config,viewer+'/telemetry',token)).json();
+  assert.equal(partial.state.availability,'DEVICE_ONLINE');
+  assert.equal(partial.state.grid,'GRID_UNKNOWN');
+  assert.equal(partial.state.metrics.battery_soc_pct,null);
+  assert.equal(partial.fields['/metrics/battery_soc_pct'],undefined);
+});
+
+test('The isolated EcoFlow Worker uses Viewer pairing and mounts no Sensor or schedule routes', async () => {
+  const config = env();
+  const secret = 'r'.repeat(48);
+  Object.assign(config,{ECOFLOW_PROVIDER:'relay',ECOFLOW_RELAY_TOKEN:secret,ECOFLOW_RELAY_SOURCE_ID:'station-home'});
+  const call = (path, token, method = 'GET', body) => relayWorker.fetch(new Request('https://local.example'+path,{
+    method, headers:{Authorization:'Bearer '+token}, body:body ? JSON.stringify(body) : undefined
+  }),config);
+  const pairing = await call('/v1/admin/pairing-code',admin,'POST');
+  const paired = await call('/v1/viewer/pair','','POST',{
+    code:(await pairing.json()).code,installation_id:randomUUID()
+  });
+  assert.equal(paired.status,201);
+  const {token} = await paired.json();
+  assert.equal((await call('/v1/ecoflow/status',token)).status,200);
+  assert.equal((await call('/v1/events',sensor,'POST')).status,404);
+  assert.equal((await call('/v1/schedule',token)).status,404);
+  assert.equal((await call('/v1/admin/schedule',admin,'POST')).status,404);
+  assert.equal((await call('/v1/viewer/session',token,'DELETE')).status,200);
+  assert.equal((await call('/v1/ecoflow/status',token)).status,401);
 });
 
 test('MQTT archives unknown data and rejects invalid packets, replays and Viewer raw exposure', async () => {
