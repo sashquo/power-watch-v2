@@ -1,0 +1,9 @@
+/reader
+/reader-test
+/upload
+*.exe
+*.o
+relay.header
+response
+request
+pending/
