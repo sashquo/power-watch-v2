@@ -12,6 +12,7 @@ import {canonicalPlan} from './change-math.js';
 import {refreshEnergy} from './energy.js';
 import {cancelInvalidPlanned,deliveryAllowed,currentSensorState} from './notification-policy.js';
 import {ecoFlowRoute, runEcoFlowCron} from './ecoflow-service.js';
+import {studioRoute} from './ecoflow-studio.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
@@ -201,6 +202,7 @@ export default {
     if (path === '/health' && request.method === 'GET') return json({ok:true});
     try {
       if(new URL(request.url).protocol!=='https:' && env.ALLOW_LOCAL_HTTP!=='true') return json({error:'https_required'},400);
+      if (path === '/v1/ecoflow/studio') return await studioRoute(request,env,json);
       if (path.startsWith('/v1/ecoflow/') || path.startsWith('/internal/ecoflow/')) {
         return await ecoFlowRoute(request,env,json,path) ?? json({error:'not_found'},404);
       }

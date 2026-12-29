@@ -7,6 +7,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONArray
 import org.json.JSONObject
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
@@ -33,16 +34,26 @@ class ViewerUiTest {
     }
     @Test fun lostTelemetryShowsUnknownAndUnavailablePlan() {
         compose.setContent { PowerTheme { ViewerScreen(ViewerState(connected=true),null) } }
-        compose.onNodeWithText("Немає даних").assertIsDisplayed()
-        compose.onNodeWithText("Час за графіком невідомий").assertExists()
+        waitStudio()
+        assertEquals("Немає даних", studioEval("document.querySelector('.status').textContent"))
+        assertEquals("Графік недоступний", studioEval("document.querySelector('.eta').textContent"))
+        assertEquals("—", studioEval("document.querySelector('.battery strong').textContent"))
+        assertEquals("0", studioEval("document.querySelectorAll('.events,.stats,.row,.chg,.instrument').length"))
     }
     @Test fun repeatedPowerNotificationsReturnToTheTopOfHome() {
         val request=mutableLongStateOf(1L)
-        compose.setContent { ViewerScreen(ViewerState(connected=true), null, navigationRequest=request.longValue) }
+        compose.setContent {
+            Box(Modifier.fillMaxWidth().height(360.dp)) {
+                ViewerScreen(ViewerState(connected=true), null, navigationRequest=request.longValue)
+            }
+        }
+        waitStudio()
         repeat(2) {
-            compose.onNodeWithText("Графіка поки немає").performScrollTo().assertIsDisplayed()
+            studioEval("document.querySelector('.palettes').scrollIntoView()")
+            waitStudio("window.scrollY > 0")
             compose.runOnIdle { request.longValue++ }
-            compose.onNodeWithText("Немає даних").assertIsDisplayed()
+            compose.waitForIdle()
+            waitStudio("window.scrollY === 0 && document.querySelector('.status').getBoundingClientRect().top >= 0")
         }
     }
     @Test fun keystoreAndOfflineCacheSurviveRepositoryRecreation() {
@@ -74,29 +85,57 @@ class ViewerUiTest {
     }
     @Test fun redesignedDashboardAndLargeFontKeepMetricsReachable() {
         compose.setContent { val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,1.6f)) { PowerTheme { ViewerScreen(ViewerState(connected=true,location="TEST location"),null) } } }
-        compose.onNodeWithText("Немає даних").assertExists()
-        compose.onNodeWithText("Час за графіком невідомий").assertExists()
-        compose.onNodeWithContentDescription("Налаштування").assertDoesNotExist()
-        compose.onNodeWithText("Дані сенсора").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Історія").assertDoesNotExist()
-        compose.onNodeWithText("Статистика").assertDoesNotExist()
-        capture("viewer145-readings-large.png")
+        waitStudio()
+        assertEquals("Немає даних", studioEval("document.querySelector('.status').textContent"))
+        assertEquals("Графік недоступний", studioEval("document.querySelector('.eta').textContent"))
+        assertEquals("5", studioEval("document.querySelectorAll('.palettes button').length"))
+        assertEquals("true", studioEval("document.documentElement.scrollWidth <= innerWidth"))
+        val text = studioEval("document.querySelector('.app').innerText")
+        listOf("TEST location", "Історія", "Статистика", "Налаштування").forEach { assertFalse(text.contains(it)) }
+        studioEval("document.querySelector('footer').scrollIntoView()")
+        waitStudio("document.querySelector('footer').getBoundingClientRect().bottom <= innerHeight + 1")
+        capture("v17-readings-large.png")
     }
     @Test fun plannedFixtureShowsNextOutageCountdownOnHome() {
-        val now=java.time.Instant.now();val day=LocalDate.now(Kyiv)
-        val start=day.atStartOfDay(Kyiv).toInstant();val end=day.plusDays(1).atStartOfDay(Kyiv).toInstant()
-        val slot=JSONObject().put("status","ScheduleApplies").put("source","YASNO").put("start_utc",now.plusSeconds(1800).toString()).put("end_utc",now.plusSeconds(7200).toString())
-        val t=JSONObject().put("date_local",today()).put("start",start.toString()).put("end",end.toString()).put("schedule_state","ScheduleApplies").put("planned",org.json.JSONArray().put(slot)).put("segments",org.json.JSONArray().put(JSONObject().put("start",start.toString()).put("end",now.toString()).put("state","POWER_ON").put("confidence","inferred")).put(JSONObject().put("start",now.toString()).put("end",end.toString()).put("state","UNKNOWN").put("confidence","unknown")))
-        t.put("schedule_checked_at",now.toString()).put("schedule_fetched_at",now.toString()).put("schedule_verified",true)
-        val device=JSONObject().put("device_id","TEST").put("effective_state","POWER_ON").put("last_observed_at",now.toString())
-        val s=ViewerState(connected=true,deviceId="TEST",location="TEST location",status=JSONObject().put("devices",org.json.JSONArray().put(device)),timeline=t,schedule=JSONObject().put("state","FRESH").put("fetched_at",now.toString()).put("days",org.json.JSONArray().put(JSONObject().put("date_local",today()).put("status","ScheduleApplies")).put(JSONObject().put("date_local",day.plusDays(1).toString()).put("status","ScheduleApplies"))).put("slots",org.json.JSONArray().put(slot)))
-        compose.setContent { PowerTheme { Column(Modifier.fillMaxSize()) { Text("ТЕСТОВІ ДАНІ · UI test",color=androidx.compose.ui.graphics.Color.White,modifier=Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF49305E)).padding(4.dp),style=androidx.compose.material3.MaterialTheme.typography.labelSmall);Box(Modifier.weight(1f)){ViewerScreen(s,null)} } } }
-        compose.onAllNodesWithContentDescription("Світло є",substring=true).onFirst().assertExists()
-        compose.onNodeWithText("30 хв").assertIsDisplayed();compose.onNodeWithText("До вимкнення за графіком").assertExists()
-        compose.onNodeWithText("Підсумок дня").performScrollTo().assertIsDisplayed()
-        capture("dashboard-032-test.png")
-        compose.onAllNodesWithContentDescription("Світло є",substring=true).onFirst().performScrollTo()
-        capture("dashboard-032-top-test.png")
+        val now = java.time.Instant.now()
+        val day = now.atZone(Kyiv).toLocalDate()
+        val midnight = day.plusDays(1).atStartOfDay(Kyiv).toInstant()
+        val from = now.plusSeconds(1800)
+        val to = now.plusSeconds(7200)
+        val slot = JSONObject().put("status", "ScheduleApplies")
+            .put("start_utc", from.toString()).put("end_utc", to.toString())
+        fun dayPlan(date: LocalDate, hasOutage: Boolean) = JSONObject()
+            .put("date_local", date.toString()).put("status", if (hasOutage) "ScheduleApplies" else "NoOutages")
+        val days = JSONArray().put(dayPlan(day, from < midnight)).put(dayPlan(day.plusDays(1), to > midnight))
+        val timeline = JSONObject().put("date_local", day.toString()).put("segments", JSONArray().put(JSONObject()
+            .put("start", day.atStartOfDay(Kyiv).toInstant().toString()).put("end", now.toString()).put("state", "POWER_ON")))
+        val device = JSONObject().put("device_id", "TEST").put("effective_state", "POWER_ON").put("last_observed_at", now.toString())
+        val state = ViewerState(connected = true, deviceId = "TEST", group = "test", timeline = timeline,
+            status = JSONObject().put("sensor_schedule_group", "test").put("devices", JSONArray().put(device)),
+            schedule = JSONObject().put("state", "FRESH").put("fetched_at", now.toString())
+                .put("days", days).put("slots", JSONArray().put(slot)))
+        compose.setContent {
+            PowerTheme {
+                Column(Modifier.fillMaxSize()) {
+                    Text("ТЕСТОВІ ДАНІ · UI test", color=androidx.compose.ui.graphics.Color.White,
+                        modifier=Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF49305E)).padding(4.dp),
+                        style=androidx.compose.material3.MaterialTheme.typography.labelSmall)
+                    Box(Modifier.weight(1f)) { ViewerScreen(state, null) }
+                }
+            }
+        }
+        waitStudio()
+        assertEquals("Світло є", studioEval("document.querySelector('.status').textContent"))
+        assertEquals("30 хв", studioEval("document.querySelector('.eta b').textContent"))
+        assertTrue(studioEval("document.querySelector('.eta').textContent").contains("Вимкнуть через"))
+        assertEquals(localTime(from.toString()), studioEval("document.querySelector('.events .t').textContent"))
+        assertEquals("2", studioEval("document.querySelectorAll('.stats .summary').length"))
+        studioEval("document.querySelector('.stats').scrollIntoView()")
+        waitStudio("document.querySelector('.stats').getBoundingClientRect().top < innerHeight")
+        capture("v17-summary-test.png")
+        studioEval("window.scrollTo(0,0)")
+        waitStudio("window.scrollY === 0")
+        capture("v17-top-test.png")
     }
     private fun capture(name: String) {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
@@ -104,4 +143,3 @@ class ViewerUiTest {
         File(folder,name).outputStream().use { compose.onAllNodes(isRoot()).onLast().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,it) }
     }
 }
-

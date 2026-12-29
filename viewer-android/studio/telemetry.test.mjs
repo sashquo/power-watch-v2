@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chartGeometry, liveMode, minuteSeries} from './telemetry.mjs';
+
+const item={online:true,hid_ok:true,cdc_ok:true,battery_soc_pct:45,battery_direction:1,
+  output_total_w:218,input_total_w:0,observed_at:'2026-12-29T17:18:00Z'};
+test('Battery status never overrides a separate city signal',()=>{
+  const mode=liveMode({fresh:true,current:item});
+  assert.equal(mode.mode,0);
+  assert.equal(mode.soc,45);
+  assert.equal(mode.load,218);
+  assert.equal('state' in mode,false);
+  assert.equal(liveMode({fresh:true,current:{...item,battery_direction:null}}).mode,-1);
+  assert.equal(liveMode({fresh:true,current:{...item,battery_soc_pct:100,battery_direction:0}}).mode,3);
+});
+test('Expired and absent data never fall back to the ZIP examples',()=>{
+  for(const sample of [null,{}, {fresh:false,current:item},{fresh:true,current:null}]){
+    const view=liveMode(sample);
+    assert.equal(view.telemetry,false);
+    assert.equal(view.load,null);
+  }
+});
+test('A skipped minute and CDC failure split the watts curve without hiding available SOC',()=>{
+  const rows=minuteSeries([item,{...item,observed_at:'2026-12-29T17:20:01Z',cdc_ok:false},
+    {...item,observed_at:'2026-12-29T17:21:01Z'}],false);
+  assert.deepEqual(rows.map(r=>r.watts),[218,null,null,218]);
+  assert.deepEqual(rows.map(r=>r.soc),[45,null,45,45]);
+  assert.equal(rows[0].time,'19:18');
+  const chart=chartGeometry(rows.map(r=>r.watts),false,3000);
+  assert.equal(chart.average,218);
+  assert.equal(chart.dots.length,2);
+  assert.ok(!chart.line.includes('C'));
+  assert.equal(chart.area.match(/Z/g).length,2);
+});
+test('0 W, missing values, over-range and full charge have finite coordinates',()=>{
+  for(const values of [[null,null],[0,0],[3000,3520],[100,100],[99,null,100]]) {
+    const chart=chartGeometry(values,values[0]>=99 && values[0]<=100,3000);
+    assert.ok(chart.top>chart.bottom);
+    assert.doesNotMatch(chart.area,/NaN|Infinity/);
+    assert.ok(chart.points.every(p=>p==null||p[1]>=0&&p[1]<=76));
+  }
+  assert.equal(chartGeometry([0,0],false,3000).average,0);
+  assert.equal(chartGeometry([null,null],false,3000).peak,null);
+});
+test('Input is used only for the charging chart, including exact zero',()=>{
+  assert.equal(minuteSeries([item],true)[0].watts,0);
+  assert.equal(liveMode({fresh:true,current:{...item,battery_direction:2}}).mode,1);
+});

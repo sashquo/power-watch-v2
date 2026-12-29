@@ -1,0 +1,14 @@
+.app[data-state="unknown"] { --accent:var(--muted); }
+.ch s, .ch .nw { white-space:pre-line; }
+.ch .diff { white-space:normal; max-width:9em; overflow-wrap:anywhere; }
+.ch[role=button], .row[role=button], footer[role=button] { cursor:pointer; }
+footer[role=button]::before { content:''; position:absolute; inset:-12px 0; }
+footer[role=button] { position:relative; }
+.unknown-glyph { font-size:16px; }
+.app .studio .historyMini .plot input { touch-action:pan-y; }
+@media(max-width:340px){
+  .ch { padding:10px 6px; gap:4px; }
+  .app .row { padding-inline:6px; gap:6px; }
+  .row .du, .row .iv { font-size:11px; }
+  .summary strong { font-size:14px; }
+}

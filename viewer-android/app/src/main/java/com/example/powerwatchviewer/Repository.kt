@@ -64,19 +64,20 @@ class Repository(private val context: Context) {
         try { stream.write(data.toString().toByteArray()); f.finishWrite(stream) } catch (e: Exception) { f.failWrite(stream); throw e }
         cache.listFiles()?.sortedByDescending { it.lastModified() }?.drop(100)?.forEach { it.delete() }
     }
-    suspend fun request(path: String, method: String = "GET", data: JSONObject? = null, origin: String = server, token: String = vault.get("session"), timeoutMillis: Int = 15000): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun request(path: String, method: String = "GET", data: JSONObject? = null, origin: String = server, token: String = vault.get("session"), timeoutMillis: Int = 15000, cacheResponse: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
         check(validServer(origin)) { "Потрібна HTTPS адреса сервера" }
         val requestSelection=selection
         val c = URL(origin.trimEnd('/') + path).openConnection() as HttpURLConnection
         try {
             c.instanceFollowRedirects = false
+            if (!cacheResponse) c.useCaches = false
             c.connectTimeout = minOf(12000,timeoutMillis); c.readTimeout = timeoutMillis; c.requestMethod = method
             c.setRequestProperty("Accept", "application/json")
             if(token.isNotBlank()) c.setRequestProperty("Authorization", "Bearer $token")
             if(data != null) { c.doOutput = true; c.setRequestProperty("Content-Type", "application/json"); c.outputStream.use { it.write(data.toString().toByteArray()) } }
             if(c.responseCode !in 200..299) throw ApiException(c.responseCode)
             val result = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-            if(method == "GET") {save(path, result,origin,token,requestSelection);if(path.startsWith("/v1/changes"))rememberChanges(result,origin,token,requestSelection)}
+            if(method == "GET" && cacheResponse) {save(path, result,origin,token,requestSelection);if(path.startsWith("/v1/changes"))rememberChanges(result,origin,token,requestSelection)}
             if(method=="GET"&&path in listOf("/v1/status","/v1/schedule","/v1/viewer/preferences")&&origin==server&&token==vault.get("session")&&requestSelection==selection)LocalReminders.rebuild(context)
             result
         } finally { c.disconnect() }

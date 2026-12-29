@@ -17,7 +17,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -74,11 +73,11 @@ import java.time.Instant
         }
     }
     var openedChange by rememberSaveable { mutableStateOf<String?>(null) }
-    val homeScroll = rememberScrollState()
+    var returnToTop by remember { mutableLongStateOf(0L) }
     LaunchedEffect(navigationRequest, navigationChange) {
         if (navigationRequest > 0) {
             openedChange = navigationChange
-            if (navigationChange == null) homeScroll.scrollTo(0)
+            if (navigationChange == null) returnToTop = navigationRequest
         }
     }
     LaunchedEffect(openedChange, s.connected, s.group) {
@@ -90,41 +89,75 @@ import java.time.Instant
     val date = Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate()
     val devices = s.status?.optJSONArray("devices")?.objects().orEmpty()
     val device = devices.find { it.optString("device_id") == s.deviceId }
-    val current = effectiveState(device, now)
     var reconnect by rememberSaveable { mutableStateOf(false) }
-    Scaffold(
-        modifier = if (s.connected) Modifier.dashboardAtmosphere(current) { homeScroll.value } else Modifier,
-        containerColor = if (s.connected) Color.Transparent else Ink
-    ) { insets ->
-        val scroll = if (s.connected) homeScroll else rememberScrollState()
-        PullToRefreshBox(isRefreshing = s.loading, onRefresh = {
-            model?.refresh()
-        }, modifier = Modifier.fillMaxSize().padding(insets)) {
-            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = if (s.connected) 18.dp else 16.dp),
-                horizontalAlignment = if (s.connected) Alignment.CenterHorizontally else Alignment.Start,
+    var tools by rememberSaveable { mutableStateOf<String?>(null) }
+    var selected by remember(s.deviceId, date) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(navigationRequest) {
+        if (navigationRequest > 0L) { tools = null; selected = null }
+    }
+    val palette = LocalDashboardPalette.current
+    Scaffold(containerColor = if (s.connected) Color(0xff06070a) else Ink) { insets ->
+        if (!s.connected) {
+            Column(Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!s.connected) {
-                    Spacer(Modifier.height(14.dp))
-                    s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    Pairing(s, model)
-                } else {
-                    DashboardHome(s, model, current, now, onPalette = onPalette)
-                    if (model != null) RadiusSettings()
-                    if (s.offline || s.error != null) SyncStrip(s) { model?.refresh() }
-                    if (devices.size > 1) {
-                        Row(Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            devices.forEach { item ->
-                                val id = item.getString("device_id")
-                                FilterChip(s.deviceId == id, onClick = { model?.selectDevice(id) }, label = { Text(id) })
+                Spacer(Modifier.height(14.dp))
+                s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Pairing(s, model)
+                Spacer(Modifier.height(20.dp))
+            }
+        } else {
+            LaunchedEffect(date) { model?.selectDate(date.toString()) }
+            var refreshKey by remember { mutableLongStateOf(0L) }
+            val energy = rememberStudioEnergy(model?.repository, s, refreshKey)
+            val data = remember(s, now, palette, energy) {
+                studioDay(s, now).put("palette", palette.ordinal).put("energy", energy).toString()
+            }
+            Column(Modifier.fillMaxSize().padding(insets)) {
+                if (s.offline || s.error != null) SyncStrip(s) { model?.refresh() }
+                if (s.error?.contains("Під’єднайся знову") == true) {
+                    TextButton(onClick = { reconnect = true }) { Text("Під’єднатись знову") }
+                }
+                Box(Modifier.weight(1f)) {
+                    StudioDashboard(data, returnToTop, onAction = { route ->
+                        val value = route.substringAfter('/')
+                        when (route.substringBefore('/')) {
+                            "palette" -> DashboardPalette.entries.getOrNull(value.toInt())?.let(onPalette)
+                            "sensor" -> selected = value.toLongOrNull()
+                            "change" -> openedChange = value
+                            "radius", "plan" -> tools = route
+                        }
+                    }, refresh = { refreshKey++; model?.refresh() })
+                    if (s.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.light)
+                }
+            }
+            selected?.let { start ->
+                val day = dashboardDay(homePlanDay(s.schedule, date, now, s.timeline), s.timeline, device, now)
+                day.actual.firstOrNull { it.start == start }?.let {
+                    DashboardObservation(day, it) { selected = null }
+                }
+            }
+            if (tools != null) {
+                ModalBottomSheet(onDismissRequest = { tools = null }, containerColor = DashboardBackground) {
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (tools == "plan") {
+                            val schedule = s.schedule?.takeIf { matchesViewerGroup(it, s.group) }
+                            val plans = listOf(homePlanDay(schedule, date, now, s.timeline),
+                                homePlanDay(schedule, date.plusDays(1), now))
+                            dashboardPublishedDays(plans, date).forEach { DashboardPublishedSchedule(it, date) }
+                        } else if (model != null) RadiusSettings()
+                        if (tools == "radius" && devices.size > 1) {
+                            Row(Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                devices.forEach { item ->
+                                    val id = item.getString("device_id")
+                                    FilterChip(s.deviceId == id, onClick = { model?.selectDevice(id); tools = null },
+                                        label = { Text(id) })
+                                }
                             }
                         }
                     }
-                    if (s.error?.contains("Під’єднайся знову") == true) {
-                        TextButton(onClick = { reconnect = true }) { Text("Під’єднатись знову") }
-                    }
                 }
-                Spacer(Modifier.height(20.dp))
             }
         }
     }
@@ -249,4 +282,3 @@ private fun RadiusSettings() {
 @Preview(widthDp=360,showBackground=true)
 @Preview(widthDp=360,fontScale=1.6f,showBackground=true)
 @Composable fun EmptyPreview() { PowerTheme { ViewerScreen(ViewerState(),null) } }
-

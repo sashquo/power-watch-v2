@@ -1,0 +1,67 @@
+// Device direction and the city's supply are independent. Never infer one from the other.
+export const clock = m => [Math.floor(m/60)%24,m%60].map(n=>String(n).padStart(2,'0')).join(':');
+
+export function liveMode(energy) {
+  const sample = energy?.fresh === true ? energy.current : null;
+  const soc = sample?.battery_soc_pct;
+  const telemetry = Number.isFinite(soc);
+  const mode = !telemetry ? -1 : sample.battery_direction === 1 ? 0 :
+    sample.battery_direction === 2 ? 1 : sample.battery_direction === 0 ? (soc===100 ? 3 : 2) : -1;
+  return {mode, telemetry, soc, load:sample?.output_total_w ?? null, live:true, sample};
+}
+
+// Keep minutes with no reading empty, including failures of just one of the USB interfaces.
+export function minuteSeries(items, charging) {
+  const rows=new Map();
+  const formatter = new Intl.DateTimeFormat('uk-UA',{
+    timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
+  });
+  for (const item of items) {
+    const minute = Math.floor(Date.parse(item.observed_at)/60000);
+    if (Number.isFinite(minute)) rows.set(minute,item);
+  }
+  if (!rows.size) return [];
+  const end = Math.max(...rows.keys()), start = Math.max(end-60, Math.min(...rows.keys()));
+  return Array.from({length:end-start+1},(_,i)=>{
+    const minute = start+i, item = rows.get(minute);
+    return {
+      time:formatter.format(minute*60000),
+      watts:item?.online && item.cdc_ok ? (charging ? item.input_total_w : item.output_total_w) ?? null : null,
+      soc:item?.online && item.hid_ok ? item.battery_soc_pct ?? null : null
+    };
+  });
+}
+
+// Split fills as well as lines, keeping the v17 monotone cubic curve within each measured run.
+export function chartGeometry(values, battery, maxPower) {
+  const valid=values.filter(Number.isFinite), n=values.length-1;
+  const max=valid.length?Math.max(...valid):0, min=valid.length?Math.min(...valid):0;
+  const step=battery?5:max-min>500?100:50;
+  const bottom=Math.max(0,Math.floor((min-0.01)/step)*step);
+  const top=Math.min(battery?100:Math.max(maxPower,Math.ceil(max/step)*step),
+    Math.max(bottom+step,Math.ceil((max+.01)/step)*step));
+  const points=values.map((v,i)=>Number.isFinite(v)?[3+294*i/Math.max(n,1),68-60*(v-bottom)/(top-bottom)]:null);
+  const paths=[],areas=[],dots=[];
+  for(let i=0;i<=n;i++){
+    if(!points[i])continue;
+    const [x,y]=points[i];
+    if(!points[i-1]){
+      paths.push(`M${x} ${y}`);
+      if (!points[i+1]) dots.push([x,y]);
+    }else{
+      const [px,py]=points[i-1],w=(x-px)/3;
+      const slope=k=>{
+        const a=points[k][1]-(points[k-1]?.[1]??points[k][1]),b=(points[k+1]?.[1]??points[k][1])-points[k][1];
+        return a*b>0?2*a*b/(a+b)/3:0;
+      };
+      paths[paths.length-1]+=` C${px+w} ${py+slope(i-1)} ${x-w} ${y-slope(i)} ${x} ${y}`;
+    }
+    if(!points[i+1]){
+      const line=paths.at(-1);
+      areas.push(line+' L'+x+' 76 L'+line.slice(1,line.indexOf(' '))+' 76Z');
+    }
+  }
+  const average=valid.length?Math.round(valid.reduce((a,b)=>a+b)/valid.length):null;
+  return {points, line:paths.join(' '), area:areas.join(' '), dots, bottom, top,
+    average, peak:valid.length?max:null};
+}

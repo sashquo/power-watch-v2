@@ -2,13 +2,7 @@ package com.example.powerwatchviewer
 
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,27 +32,32 @@ class DashboardPaletteTest {
             )
             compose.setContent { key(instance.intValue) { ViewerScreen(state, null) } }
 
-            val ice = compose.onNodeWithContentDescription("Лід і бурштин")
-            val mint = compose.onNodeWithContentDescription("Мʼята й корал")
-            ice.performScrollTo().assertIsDisplayed().assertIsSelected()
-            mint.assertIsNotSelected()
+            val pressed = "document.querySelector('.palettes button[aria-pressed=true]')"
+            waitStudio("document.querySelectorAll('.palettes button').length === 5")
+            assertEquals("Персик і нефрит", studioEval("$pressed.getAttribute('aria-label')"))
             for ((name, storedKey) in listOf(
-                "Лимон і малина" to "lemon_lavender",
-                "Нефрит і персик" to "peach_jade",
-                "Сапфір і троянда" to "rose_sapphire"
+                "Бурштин і лід" to "amber_ice",
+                "Лимон і лаванда" to "lemon_lavender",
+                "Персик і нефрит" to "peach_jade",
+                "Троянда й сапфір" to "rose_sapphire",
+                "Мʼята й корал" to "mint_coral"
             )) {
-                val swatch = compose.onNodeWithContentDescription(name)
-                swatch.assertIsDisplayed().assertIsNotSelected().performClick().assertIsSelected()
+                val button = "document.querySelector('.palettes button[aria-label=\"$name\"]')"
+                assertEquals("false", studioEval("$button.getAttribute('aria-pressed')"))
+                studioEval("$button.scrollIntoView()")
+                waitStudio("$button.getBoundingClientRect().bottom <= innerHeight + 1")
+                studioEval("$button.click()")
+                compose.waitUntil(5_000) { preferences.getString(preferenceKey, null) == storedKey }
+                compose.waitForIdle()
+                waitStudio("$button.getAttribute('aria-pressed') === 'true'")
+                assertEquals("1", studioEval("document.querySelectorAll('.palettes button[aria-pressed=true]').length"))
                 assertEquals(storedKey, preferences.getString(preferenceKey, null))
             }
-
-            mint.performClick().assertIsSelected()
-            ice.assertIsNotSelected()
-            assertEquals("mint_coral", preferences.getString(preferenceKey, null))
-
+            studioEval("window.wasFirstViewer = true")
             compose.runOnIdle { instance.intValue++ }
-            mint.performScrollTo().assertIsDisplayed().assertIsSelected()
-            ice.assertIsNotSelected()
+            compose.waitForIdle()
+            waitStudio("!window.wasFirstViewer && !!$pressed")
+            assertEquals("Мʼята й корал", studioEval("$pressed.getAttribute('aria-label')"))
         } finally {
             preferences.edit().putString(preferenceKey, previous).commit()
         }

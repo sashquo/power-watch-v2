@@ -1,11 +1,13 @@
 import java.util.Properties
 import java.io.InputStreamReader
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }
-if (file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
+val studioSandbox = providers.gradleProperty("studioSandbox").isPresent
+if (!studioSandbox && file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
 android { namespace = "com.example.powerwatchviewer"; compileSdk = 35
  defaultConfig {
-   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 31; versionName = "1.4.8"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-   val location = Properties().apply { rootProject.file("private-location.properties").takeIf { it.exists() }?.inputStream()?.use { load(InputStreamReader(it, Charsets.UTF_8)) } }
+   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 32; versionName = "1.4.9"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+   if (studioSandbox) applicationId = "com.example.powerwatchviewer.studiotest"
+   val location = Properties().apply { rootProject.file("private-location.properties").takeIf { it.exists() }?.takeUnless { studioSandbox }?.inputStream()?.use { load(InputStreamReader(it, Charsets.UTF_8)) } }
    fun literal(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
    buildConfigField("String", "DEFAULT_STREET", literal(location.getProperty("street", "")))
    buildConfigField("String", "DEFAULT_HOUSE", literal(location.getProperty("house", "")))
@@ -37,4 +39,30 @@ dependencies {
  debugImplementation("androidx.compose.ui:ui-test-manifest")
  debugImplementation("androidx.compose.ui:ui-tooling")
  implementation("androidx.compose.ui:ui-tooling-preview")
+}
+
+// Package a local-only renderer. No CDN or node process is needed on the phone.
+val studio = rootProject.file("studio")
+val studioOutput = layout.buildDirectory.dir("generated/studioAssets")
+val installStudio by tasks.registering(Exec::class) {
+    workingDir(studio)
+    inputs.files(studio.resolve("package.json"), studio.resolve("package-lock.json"))
+    outputs.dir(studio.resolve("node_modules"))
+    val npm = if (System.getProperty("os.name").startsWith("Windows")) "npm.cmd" else "npm"
+    commandLine(npm, "ci", "--ignore-scripts", "--no-fund", "--no-audit", "--prefer-offline")
+}
+val bundleStudio by tasks.registering(Exec::class) {
+    dependsOn(installStudio)
+    workingDir(studio)
+    inputs.files(fileTree(studio) { exclude("node_modules/**") })
+    outputs.dir(studioOutput)
+    commandLine("node", "build.mjs", studioOutput.get().dir("v17").asFile.absolutePath)
+}
+android.sourceSets["main"].assets.srcDir(studioOutput)
+tasks.named("preBuild").configure { dependsOn(bundleStudio) }
+// Optional local comparison fixtures are confined to an isolated *test* APK.
+if (studioSandbox) {
+    providers.gradleProperty("studioReference").orNull?.let {
+        android.sourceSets["androidTest"].assets.srcDir(it)
+    }
 }

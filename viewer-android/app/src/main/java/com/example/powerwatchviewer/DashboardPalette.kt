@@ -25,11 +25,11 @@ import androidx.compose.ui.unit.dp
 
 internal enum class DashboardPalette(val key: String, val label: String, val light: Color, val outage: Color) {
     // The persisted keys identify the user's selection across palette updates.
-    AmberIce("amber_ice", "Лід і бурштин", Color(0xFF82D5FF), Color(0xFFF38A4A)),
-    MintCoral("mint_coral", "Мʼята й корал", Color(0xFF72E7B0), Color(0xFFEF726A)),
-    LemonLavender("lemon_lavender", "Лимон і малина", Color(0xFFF7E779), Color(0xFFE67199)),
-    PeachJade("peach_jade", "Нефрит і персик", Color(0xFF62E4CB), Color(0xFFFC957C)),
-    RoseSapphire("rose_sapphire", "Сапфір і троянда", Color(0xFFACC9FF), Color(0xFFF96DA3));
+    AmberIce("amber_ice", "Бурштин і лід", Color(0xFFFFB23E), Color(0xFF6FD3FF)),
+    MintCoral("mint_coral", "Мʼята й корал", Color(0xFF70E2BA), Color(0xFFFF937F)),
+    LemonLavender("lemon_lavender", "Лимон і лаванда", Color(0xFFEBDB73), Color(0xFFBDABF5)),
+    PeachJade("peach_jade", "Персик і нефрит", Color(0xFFFFB89B), Color(0xFF68D8C0)),
+    RoseSapphire("rose_sapphire", "Троянда й сапфір", Color(0xFFFF9EC2), Color(0xFF88ACFF));
 
     fun color(state: String): Color = when (state) {
         "POWER_ON" -> light
@@ -38,7 +38,7 @@ internal enum class DashboardPalette(val key: String, val label: String, val lig
     }
 
     companion object {
-        fun fromKey(key: String?): DashboardPalette = entries.firstOrNull { it.key == key } ?: AmberIce
+        fun fromKey(key: String?): DashboardPalette = entries.firstOrNull { it.key == key } ?: PeachJade
     }
 }
 

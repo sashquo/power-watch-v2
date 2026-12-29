@@ -91,7 +91,7 @@ internal fun DashboardHome(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DashboardObservation(day: DashboardDay, interval: ChartInterval, onClose: () -> Unit) {
+internal fun DashboardObservation(day: DashboardDay, interval: ChartInterval, onClose: () -> Unit) {
     val last = day.actual.firstOrNull { it.start == interval.start && it.state == interval.state } ?: interval
     val active = day.active(last)
     val from = intervalClock(Instant.ofEpochMilli(last.start).toString(), day.date.toString())
