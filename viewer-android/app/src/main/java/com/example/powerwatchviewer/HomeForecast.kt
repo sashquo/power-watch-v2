@@ -38,7 +38,7 @@ internal fun homeForecast(
     val state = effectiveState(device, now)
     val nextState = if (state == "POWER_ON") "POWER_OFF" else "POWER_ON"
     val blank = HomeForecast(null, listOf(PlannedPowerEvent(nextState, null), PlannedPowerEvent(oppositePower(nextState), null)))
-    if (!planIsFresh(s.schedule, now)) return blank
+    if (!planIsFresh(suppressConflictingPlan(s.schedule, s.status, now), now)) return blank
     val intervals = days.flatMap(::homePlanIntervals)
     val transitions = intervals.zipWithNext().mapNotNull { (before, after) ->
         if (before.end == after.start && before.state != after.state &&

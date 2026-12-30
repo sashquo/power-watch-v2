@@ -1,4 +1,4 @@
-# Power Watch Viewer 1.5.1 (34) · v17
+# Power Watch Viewer · v17
 
 Еталон — наданий власником `index-v17.zip`, 1 294 542 байти, SHA-256 `de79422ae2e92f686103facbc1abac3706f96b519050bdc72efe81029463d2a1`. У складі архіву перевірено сім файлів. Оригінальні три таблиці стилів, SVG та код анімації походять із цього архіву. `grid-night.png` відсутній серед звернень оригіналу, фон малює шейдер. PNG не потрібний в APK.
 
@@ -25,28 +25,52 @@
 
 ## Відтворення перевірок
 
-Потрібні JDK 17, SDK 35, Gradle 8.9, Node 24, npm та оновлений Android System WebView. Звичайна збірка з `viewer-android` виконує `npm ci` із lock-файла та збирає локальні ресурси в `app/build`. Приватні налаштування, сертифікат, Firebase та APK залишаються поза Git.
+Потрібні JDK 17, SDK 35 з platform-tools і cmdline-tools, Gradle Wrapper з репозиторію, Node.js 24, npm та оновлений Android System WebView. У прикладах використано PowerShell 7. Звичайна збірка з `viewer-android` виконує `npm ci` із lock-файла та збирає локальні ресурси в `app/build`. Приватні налаштування, сертифікат, Firebase та APK залишаються поза Git.
 
 ```powershell
-cd viewer-android
+Set-Location viewer-android
 .\gradlew.bat testDebugUnitTest assembleDebug lintDebug
-cd studio
+Set-Location studio
 npm.cmd test
 ```
 
-Для порівняння потрібні розпакований оригінал і локальні сторінки історії окремої станції. Шляхи нижче умовні. Друга частина тесту перевіряє конкретний контрольний запис 45%, 218 Вт з одним пропуском CDC. Файли передавати тільки тестовому пакету в ізольованому емуляторі. Інші архіви потребують відповідних перевірок очікуваних значень.
+Для [StudioProofTest](../viewer-android/app/src/androidTest/java/com/example/powerwatchviewer/StudioProofTest.kt) потрібні перевірений розпакований еталон `$extractedV17` та шляхи `$page1`, `$page2` до послідовних локальних сторінок записаної історії. Задайте ці змінні до запуску. Тест порівнює конкретний запис 45 %, 218 Вт, час 19:18:00 з одним пропуском CDC. Інші записи потребують власних очікувань. Без еталона звичайні тести Viewer можна збирати з `-PstudioSandbox`, а порівняння буде пропущено.
+
+Працюйте тільки на окремому одноразовому емуляторі без особистих даних. Додайте до PATH `adb` і `apkanalyzer` із SDK, задайте `$serial` за списком `adb devices`. У разі помилки зупиніть послідовність. Еталон і дані копіюються в тестовий APK. Зберігайте його приватно. Для кожного прогону використовуйте порожню теку.
 
 ```powershell
-# з viewer-android/studio
-$ref = (Resolve-Path ../app/build).Path + '/v17-compare'
+# З viewer-android/studio після складання звичайного Viewer
+$ref = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 node build.mjs "$ref/reference" $extractedV17
+if ($LASTEXITCODE -ne 0) { throw "Помилка підготовки еталона" }
 node comparison.mjs "$ref/fixture.json"
+if ($LASTEXITCODE -ne 0) { throw "Помилка тестових даних" }
 node ../../server/scripts/project-studio.mjs $page1 $page2 | Set-Content -Encoding utf8NoBOM "$ref/replay.json"
-cd ..
+if ($LASTEXITCODE -ne 0) { throw "Помилка архіву" }
+Set-Location ..
 .\gradlew.bat -PstudioSandbox "-PstudioReference=$ref" assembleDebug assembleDebugAndroidTest
-adb -s emulator-5554 install -r -t app/build/outputs/apk/debug/app-debug.apk
-adb -s emulator-5554 install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb -s emulator-5554 shell am instrument -w -e class com.example.powerwatchviewer.StudioProofTest com.example.powerwatchviewer.studiotest.test/androidx.test.runner.AndroidJUnitRunner
+if ($LASTEXITCODE -ne 0) { throw "Збірка не завершена" }
+$app = 'app/build/outputs/apk/debug/app-debug.apk'
+$test = 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk'
+$target = 'com.example.powerwatchviewer.studiotest'
+if ($serial -notmatch '^emulator-[0-9]+$') { throw "Виберіть тестовий емулятор" }
+if ((apkanalyzer manifest application-id $app) -ne $target) { throw "Інший пакет Viewer" }
+if ((apkanalyzer manifest application-id $test) -ne "$target.test") { throw "Інший пакет тестів" }
+$manifest = [xml](apkanalyzer manifest print $test | Out-String)
+if ($manifest.manifest.instrumentation.targetPackage -ne $target) { throw "Інша ціль тестів" }
+$emulator = adb -s $serial shell getprop ro.kernel.qemu
+if ($LASTEXITCODE -ne 0 -or $emulator -ne '1') { throw "Емулятор не підтверджено" }
+$installed = adb -s $serial shell pm list packages $target
+if ($LASTEXITCODE -ne 0 -or $installed) { throw "Потрібен емулятор без цих пакетів" }
+adb -s $serial install -t $app
+if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення Viewer" }
+adb -s $serial install -t $test
+if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення тестів" }
+adb -s $serial shell am instrument -w -e class com.example.powerwatchviewer.StudioProofTest com.example.powerwatchviewer.studiotest.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-Порівняння дає PNG та геометрію в каталозі `files/v17` тестового застосунку. Тест звіряє пропорції кола, ширину панелі, порядок карток, відсутність горизонтальної прокрутки й реакцію на дотик в одному Android WebView. Для еталона змінено лише завантаження залежностей і шрифтів на локальне. Для стабільного порівняння кадрів системні анімації були вимкнені. Окремий прохід 390 px виконано з увімкненими анімаціями. Після публікації перевірено оновлення Pixel 9 Pro XL та автоматичне відображення послідовних вимірів через production-маршрут. [Протокол релізу](../STATUS.md). Продуктивність на фізичному Pixel не вимірювали. Доставку на годинник окремо не перевіряли.
+Перевірте результат саме методу `compareSourceAndViewer`. Пропущений тест не підтверджує збіг. PNG і JSON зберігаються в `files/v17` цільового пакета. Повторіть порівняння на ширинах 360, 390 і 430 CSS px за значенням `innerWidth`. Фізична ширина скриншота може відрізнятись. Тест звіряє пропорції кола, ширину панелі, порядок карток, відсутність горизонтальної прокрутки й реакцію на дотик в одному Android WebView. Для еталона залежності й шрифти завантажуються локально.
+
+## Архів перевірки Viewer 1.5.1 (34)
+
+Для порівняння кадрів системні анімації були вимкнені. Окремий прохід 390 px виконано з увімкненими анімаціями. Після тодішньої публікації перевірено оновлення Pixel 9 Pro XL та автоматичне відображення послідовних вимірів через робочий сервіс. [Протокол релізу](../STATUS.md). Продуктивність на фізичному Pixel не вимірювали. Доставку на годинник окремо не перевіряли. Ці спостереження стосуються зазначеного випуску.

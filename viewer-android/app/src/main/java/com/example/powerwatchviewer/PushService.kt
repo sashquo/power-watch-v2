@@ -23,19 +23,15 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 object PushSupport {
-    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     fun available(context: Context): Boolean = FirebaseApp.getApps(context).isNotEmpty() && GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)==ConnectionResult.SUCCESS
     fun register(context: Context) {
-        if(!available(context)) return
-        val app=context.applicationContext
-        scope.launch {try{runCatching {acquire(app)}}finally{BackgroundSync.enqueue(app)} }
+        if (available(context)) BackgroundSync.enqueue(context.applicationContext)
     }
     suspend fun acquire(context: Context): String {
         check(available(context)) { "push_unavailable" }
         val token=withTimeout(20000) {suspendCancellableCoroutine<String> { c->
             FirebaseMessaging.getInstance().token.addOnSuccessListener { if(c.isActive)c.resume(it) }.addOnFailureListener { if(c.isActive)c.resumeWithException(it) }
         } }
-        withContext(Dispatchers.IO){Repository(context).vault.put("push",token)}
         return token
     }
 }
@@ -62,25 +58,48 @@ class PlannedPushWorker(context: Context,params: WorkerParameters): CoroutineWor
 }
 class SyncWorker(context: Context, params: WorkerParameters): CoroutineWorker(context,params) {
     override suspend fun doWork(): Result {
-        val repo=Repository(applicationContext); if(!repo.connected)return Result.success()
-        return try {
-            val push=if(PushSupport.available(applicationContext))PushSupport.acquire(applicationContext) else repo.vault.get("push")
-            if(push.isNotBlank())repo.request("/v1/viewer/push-token","POST",JSONObject().put("token",push).put("local_reminders",LocalReminders.enabled(applicationContext)))
-            repo.request("/v1/status")
-            RadiusSync.fetchScheduleAfterStatus(applicationContext, repo)
-            RadiusSync.enqueue(applicationContext)
-            repo.request("/v1/viewer/preferences")
-            LocalReminders.rebuild(applicationContext)
-            // A background status refresh does not mark cached analytics as freshly synchronized.
-            Result.success()
-        } catch(e: ApiException) { if(e.status==401)Result.failure() else Result.retry() } catch(_: Exception) { Result.retry() }
+        val app = applicationContext
+        val repo = Repository(app)
+        val session = repo.vault.session()?.takeIf { it.valid() } ?: return Result.success()
+        fun stillCurrent() = repo.connected && session.matches(repo.server, repo.vault.get("session"))
+        var retry = false
+        suspend fun attempt(action: suspend () -> Unit) {
+            if (!stillCurrent()) return
+            try { action() }
+            catch (e: TimeoutCancellationException) { retry = true }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { retry = true }
+        }
+        // The status and schedule are useful without Firebase or a working token registration.
+        attempt {
+            val status = repo.request("/v1/status", origin = session.origin, token = session.token)
+            val plan = RadiusSync.fetchScheduleAfterStatus(app, repo)
+            repo.reconcileStatus(status, plan)
+            if (stillCurrent()) RadiusSync.enqueue(app)
+        }
+        var preferences: JSONObject? = null
+        attempt { preferences = repo.request("/v1/viewer/preferences", origin = session.origin, token = session.token) }
+        LocalReminders.rebuild(app)
+        attempt {
+            if (PushSupport.available(app)) {
+                val token = PushSupport.acquire(app)
+                val local = LocalReminders.enabled(app)
+                val registration = JSONObject().put("token", token).put("local_reminders", local)
+                val signature = registration.toString()
+                if (repo.vault.get("push-registration") != signature || preferences?.opt("push_registered") == false) {
+                    repo.request("/v1/viewer/push-token", "POST", registration, session.origin, session.token)
+                    if (stillCurrent()) repo.vault.put("push-registration", signature)
+                }
+            }
+        }
+        return if (retry && stillCurrent()) Result.retry() else Result.success()
     }
 }
 class PushService: FirebaseMessagingService() {
-    override fun onNewToken(token: String) { Repository(this).vault.put("push",token);BackgroundSync.enqueue(this) }
+    override fun onNewToken(token: String) { BackgroundSync.enqueue(this) }
     override fun onMessageReceived(message: RemoteMessage) {
         if(message.data["category"]?.startsWith("planned")==true||message.data["dedupe_id"]?.startsWith("plan:")==true)BackgroundSync.planned(this,message.data)
-        else PushNotifications.show(this,message.data)
+        else if (Repository(this).connected) PushNotifications.show(this,message.data)
         BackgroundSync.enqueue(this)
     }
     override fun onDeletedMessages(){BackgroundSync.enqueue(this)}
@@ -94,14 +113,9 @@ object PushNotifications {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("power-events","Світло та нагадування",NotificationManager.IMPORTANCE_HIGH))
     }
     fun seen(context: Context,id: String)=context.getSharedPreferences("push-seen",0).contains(id)
-    fun record(context: Context,id: String){context.getSharedPreferences("push-seen",0).edit().putLong(id,System.currentTimeMillis()).commit()}
-    fun fromIntent(context: Context,intent: Intent) {
-        val id=intent.getStringExtra("dedupe_id")?:intent.getStringExtra("event_id")?:return
-        if(id.length in 1..256){record(context,id);LocalReminders.cancel(context,id)}
-    }
     @Synchronized fun show(context: Context,data: Map<String,String>): Boolean {
         val expiry=data["expires_at"]?.takeIf {it.isNotBlank()}?.let {runCatching {java.time.Instant.parse(it).toEpochMilli()}.getOrNull()}
-        if(expiry!=null&&expiry<=System.currentTimeMillis())return false
+        if (data.containsKey("expires_at") && (expiry == null || expiry <= System.currentTimeMillis())) return false
         val id=(data["dedupe_id"]?:data["event_id"])?.takeIf { it.length in 1..256 }?:return false
         val seen=context.getSharedPreferences("push-seen",Context.MODE_PRIVATE)
         if(seen.contains(id))return false
@@ -119,9 +133,12 @@ object PushNotifications {
         manager.notify(id,0,Notification.Builder(context,"power-events").setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(data["title"] ?: "Power Watch").setContentText(notificationBody(data["body"] ?: "Нова подія"))
             .setStyle(Notification.BigTextStyle().bigText(notificationBody(data["body"] ?: "Нова подія"))).setContentIntent(pending).setOnlyAlertOnce(true).setAutoCancel(true).build())
-        seen.edit().putLong(id,System.currentTimeMillis()).commit()
-        val old=System.currentTimeMillis()-7*86400_000L
-        seen.all.filter { (_,v)->(v as? Long ?: 0)<old }.keys.forEach { seen.edit().remove(it).apply() }
+        val now = System.currentTimeMillis()
+        val editor = seen.edit().putLong(id, now)
+        seen.all.filter { (_, value) -> (value as? Long ?: 0) < now - 7*86400_000L }
+            .keys.filterNot { it == id }.forEach { editor.remove(it) }
+        // Complete the durable dedupe write before a receiver or worker finishes.
+        if (!editor.commit()) seen.edit().putLong(id, now).apply()
         return true
     }
 }

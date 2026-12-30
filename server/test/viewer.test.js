@@ -48,7 +48,8 @@ test('Pair code single-use and expired codes fail',async()=>{
   const expired='e'.repeat(64);await e.DB.prepare('INSERT INTO pairing_codes(code_hash,expires_at) VALUES(?,?)').bind(await hash(expired),'2000-01-01T00:00:00.000Z').run();
   assert.equal((await req(e,'/v1/viewer/pair','POST','',{code:expired,installation_id:randomUUID()})).status,401);
 });
-test('Invalid date/range/preference rejected; auth rate limited',async()=>{
+test('Invalid date/range/preference rejected; auth rate limited',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-10T12:00:30Z')});
   const e=env(),token=await paired(e);
   assert.equal((await req(e,'/v1/timeline?date=2026-02-30','GET',token)).status,422);
   assert.equal((await req(e,'/v1/analytics?from=2026-01-01&to=2026-03-01','GET',token)).status,422);

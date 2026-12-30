@@ -1,27 +1,7 @@
 package com.example.powerwatchviewer
 
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
@@ -40,54 +20,4 @@ fun changeTitle(change: JSONObject): String {
         Slider(value=current,onValueChange={current=it},onValueChangeFinished={onChange((current/5).toInt()*5)},valueRange=0f..180f,steps=35,enabled=enabled)
         Text("Зсув від ${current.toInt()} хв. Додані й скасовані відключення повідомлю завжди.",style=MaterialTheme.typography.bodySmall,color=Muted)
     }
-}
-@Composable fun StabilityCard(data: JSONObject) {
-    Panel {
-        Text("Як смикають твій графік",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){SmallNumber("Версій · 24 год",data.optJSONObject("revisions")?.optInt("last_24h")?.toString()?:"—",Modifier.weight(1f));SmallNumber("Суттєвих · 7 днів",data.optJSONObject("meaningful")?.optInt("last_7d")?.toString()?:"—",Modifier.weight(1f))}
-        val trend=data.optJSONArray("trend")?.objects().orEmpty();var selected by remember {mutableIntStateOf(-1)}
-        Text("Останні 7 днів · за збереженими версіями",style=MaterialTheme.typography.labelSmall,color=Muted)
-        val deltas=trend.mapNotNull {it.nullableNumber("delta_minutes")};if(deltas.isNotEmpty()){val sum=deltas.sum();Text("Сумарна зміна плану · ${if(sum>0)"+" else if(sum<0)"−" else ""}${minutes(abs(sum))}",style=MaterialTheme.typography.bodySmall,color=if(sum>0)Amber else Blue)}
-        Text("Зміна планових хвилин без світла",style=MaterialTheme.typography.labelMedium,color=Muted)
-        val chartMuted = Muted
-        val chartOutage = PowerOff
-        val chartAccent = Blue
-        Canvas(Modifier.fillMaxWidth().height(90.dp).pointerInput(trend){detectTapGestures {p->if(trend.isNotEmpty())selected=(p.x/size.width*trend.size).toInt().coerceIn(0,trend.lastIndex)}}.semantics{contentDescription="Динаміка локального графіка"}) {
-            if(trend.isNotEmpty()){val peak=trend.maxOf {abs(it.nullableNumber("delta_minutes")?:0.0)}.coerceAtLeast(1.0);val cell=size.width/trend.size;val base=size.height/2;drawLine(chartMuted.copy(alpha=.3f),Offset(0f,base),Offset(size.width,base),1.dp.toPx());trend.forEachIndexed {i,d->val n=d.nullableNumber("delta_minutes");if(n==null)drawCircle(chartMuted.copy(alpha=.4f),2.dp.toPx(),Offset(cell*(i+.5f),base)) else {val h=(abs(n)/peak*(base-4.dp.toPx())).toFloat().coerceAtLeast(1.dp.toPx());drawRect(if(n>0)chartOutage else chartAccent,Offset(i*cell+cell*.2f,if(n>0)base-h else base),Size(cell*.6f,h))}}}
-        }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceAround){trend.forEach {Text(it.optString("date_local").takeLast(2),style=MaterialTheme.typography.labelSmall,color=Muted)}}
-        trend.getOrNull(selected)?.let {d->Text("${dayLabel(d.getString("date_local"))}: ${d.nullableNumber("delta_minutes")?.let {"${if(it>0)"+" else ""}${it.toInt()} хв"}?:"немає порівнюваної зміни"} · оновлень ${d.optInt("updates")}",style=MaterialTheme.typography.bodySmall,color=Muted)}
-        data.optJSONObject("comparison")?.let {c->HorizontalDivider(color=Muted.copy(alpha=.15f));Text("Збіг із фактом",style=MaterialTheme.typography.titleSmall);Text(if(c.optInt("comparable_outages")==0)"Ще немає повністю виміряних відключень для звірки" else "Розійшлися ${c.optInt("deviating_outages")} із ${c.optInt("comparable_outages")} відключень",color=Blue);Text("Розбіг від хвилини · лише підтверджені межі",style=MaterialTheme.typography.labelSmall,color=Muted);Metric("Без світла поза планом",minutes(c.nullableNumber("off_outside_plan_minutes")));Text("Без даних · ${minutes(c.nullableNumber("unknown_minutes"))}",style=MaterialTheme.typography.labelSmall,color=Muted)}
-        Text("Це локальний графік, не оцінка енергосистеми.",style=MaterialTheme.typography.labelSmall,color=Muted)
-    }
-    ExpandablePanel("Усі показники графіка") {
-        for(key in listOf("last_24h","last_7d")){val label=if(key=="last_24h")"24 години" else "7 днів";Metric("Версій · $label",(data.optJSONObject("revisions")?.optInt(key)?:0).toString());Metric("Суттєвих змін · $label",(data.optJSONObject("meaningful")?.optInt(key)?:0).toString());Metric("Перевірок джерела · $label",(data.optJSONObject("checks")?.optInt(key)?:0).toString())}
-        data.optJSONObject("checks")?.optString("tracking_started_at")?.takeIf {it.isNotBlank()&&it!="null"}?.let {Text("Перевірки рахую з ${friendlyTime(it)}",style=MaterialTheme.typography.labelSmall,color=Muted)}
-        Text("Зміни — за збереженими версіями. Звірка факту — з останнім збереженим планом дня.",style=MaterialTheme.typography.bodySmall,color=Muted)
-        if(data.optString("comparison_unavailable_reason")=="unverified_sensor_schedule_mapping")Text("Для цієї черги немає підтвердженої звірки з датчиком.",style=MaterialTheme.typography.bodySmall,color=Muted)
-    }
-}
-@Composable private fun SmallNumber(label: String,value: String,modifier: Modifier=Modifier){Column(modifier,verticalArrangement=Arrangement.spacedBy(5.dp)){Text(label,style=MaterialTheme.typography.labelSmall,color=Muted);Text(value,style=MaterialTheme.typography.headlineSmall,color=Blue)}}
-@Composable fun EnergyPage(s: ViewerState) {
-    val context=LocalContext.current;val data=s.energy
-    if(s.energyLoading)LinearProgressIndicator(Modifier.fillMaxWidth())
-    s.energyError?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=Muted)}
-    val metrics=data?.optJSONArray("metrics")?.objects().orEmpty()
-    Panel {
-        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){Icon(Icons.Default.Public,null,tint=Blue);Text("Україна",style=MaterialTheme.typography.titleLarge)}
-        if(metrics.none {it.optString("state")=="FRESH"&&it.nullableNumber("value")!=null})Text("Немає актуальних даних",style=MaterialTheme.typography.titleMedium,color=Muted)
-        listOf(listOf("load" to "Споживання","generation" to "Генерація"),listOf("imports" to "Імпорт","exports" to "Експорт")).forEach {row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){row.forEach {(key,label)->val m=metrics.find{it.optString("key")==key};SmallNumber(label,m?.nullableNumber("value")?.takeIf {m.optString("state")=="FRESH"}?.let {"${it.toInt()} МВт"}?:"—",Modifier.weight(1f))}}}
-        Text(if(metrics.any {it.optString("state")=="FRESH"&&it.nullableNumber("value")!=null})"Джерело числових показників · ENTSO-E" else "Числові показники ще не під’єднані",style=MaterialTheme.typography.labelSmall,color=Muted)
-    }
-    val source=data?.optJSONArray("sources")?.objects()?.find {it.optString("id")=="ukrenergo"}
-    Text("Повідомлення Укренерго",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
-    source?.optString("checked_at")?.takeIf{it.isNotBlank()&&it!="null"}?.let {Text("${if(source.optString("state")=="STALE")"Збережено" else "Перевірено"} ${friendlyTime(it)}",style=MaterialTheme.typography.labelSmall,color=Muted)}
-    var otherNews by rememberSaveable {mutableStateOf(false)}
-    val allNews=data?.optJSONArray("news")?.objects().orEmpty();val mainNews=allNews.filter{it.optString("topic")=="system_notice"};val other=allNews.filterNot{it.optString("topic")=="system_notice"};val news=mainNews+if(otherNews)other else emptyList()
-    if(news.isEmpty())Panel{Text("Немає актуальних даних",color=Muted);TextButton(onClick={context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://ua.energy/novyny/")))}){Text("Відкрити Укренерго");Icon(Icons.Default.OpenInNew,null,Modifier.size(16.dp))}}
-    news.forEach {n->val url=n.optString("url");val safe=runCatching {val u=Uri.parse(url);u.scheme=="https"&&u.host=="ua.energy"}.getOrDefault(false)
-        Surface(color=SurfaceColor,shape=MaterialTheme.shapes.large,modifier=Modifier.fillMaxWidth().clickable(enabled=safe){runCatching {context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}}){Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Text(n.optString("title"),style=MaterialTheme.typography.bodyMedium);Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("Укренерго · ${n.optString("published_date")}",style=MaterialTheme.typography.labelSmall,color=Muted);Icon(Icons.Default.OpenInNew,null,tint=Blue,modifier=Modifier.size(15.dp))}}}
-    }
-    if(other.isNotEmpty())TextButton(onClick={otherNews=!otherNews}){Icon(if(otherNews)Icons.Default.ExpandLess else Icons.Default.ExpandMore,null);Text("Інші публікації · ${other.size}")}
-    ExpandablePanel("Джерела даних") {data?.optJSONArray("sources")?.objects()?.forEach {source->Metric(source.optString("name"),when(source.optString("state")){"FRESH"->"Перевірено";"STALE"->"Збережені дані";"NOT_CONFIGURED"->"Ще не під’єднане";else->"Немає даних"})};Text("Публікації не є вимірюваннями споживання чи генерації.",style=MaterialTheme.typography.bodySmall,color=Muted)}
 }

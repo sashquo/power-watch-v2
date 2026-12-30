@@ -12,6 +12,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 fun validServer(value: String): Boolean = try {
     val u = URI(value)
@@ -19,16 +21,22 @@ fun validServer(value: String): Boolean = try {
 } catch (_: Exception) { false }
 class ApiException(val status: Int): Exception("HTTP $status")
 class Repository(private val context: Context) {
-    companion object { private val cacheLock=Any() }
+    companion object {
+        private val cacheLock = Any()
+        private val sessionLock = Any()
+        private val gridGeneration = java.util.concurrent.atomic.AtomicLong()
+        private val orderedReads = listOf("/v1/status", "/v1/schedule", "/v1/viewer/preferences").associateWith { Mutex() }
+    }
     val vault = Vault(context)
     private val prefs = context.getSharedPreferences("viewer", Context.MODE_PRIVATE)
     private val cache = File(context.filesDir, "api-cache").apply { mkdirs() }
     private val historyDir=File(context.filesDir,"change-history").apply {mkdirs()}
-    val server: String get() = prefs.getString("server", "https://power-watch.power-watch-worker.workers.dev") ?: ""
+    val server: String get() = vault.session()?.origin ?: prefs.getString("server", "https://power-watch.power-watch-worker.workers.dev") ?: ""
     private val selection: String get() = prefs.getString("schedule-selection", "default") ?: "default"
     internal val radiusSelection: String get() = selection
-    internal val radiusSessionExpiresAt: String? get() = prefs.getString("expires", null)
-    val connected: Boolean get() = server.isNotBlank() && vault.get("session").isNotBlank()
+    internal val radiusSessionExpiresAt: String? get() = vault.session()?.expires
+    val connected: Boolean get() = vault.session()?.valid() == true
+    internal val configured: Boolean get() = vault.session() != null
     private val installId: String get() = prefs.getString("install", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("install", it).commit() }
     private fun file(path: String,origin: String=server,token: String=vault.get("session"),group: String=selection): AtomicFile {
         val digest = MessageDigest.getInstance("SHA-256").digest((origin+"|"+token+"|"+group+"|"+path).toByteArray()).joinToString("") { "%02x".format(it) }
@@ -54,7 +62,10 @@ class Repository(private val context: Context) {
         if(origin!=server||token!=vault.get("session")||group!=selection)return@synchronized
         val incoming=data.optJSONArray("changes")?.objects()?:data.optJSONObject("change")?.let {listOf(it)}?:emptyList()
         if(incoming.isEmpty())return@synchronized
-        val merged=(incoming+changeHistory()).distinctBy {it.optString("id")}.sortedWith(compareByDescending<JSONObject>{it.optString("detected_at")}.thenByDescending{it.optString("id")})
+        val existing = changeHistory()
+        val byId = existing.associateBy { it.optString("id") }
+        if (incoming.all { byId[it.optString("id")]?.toString() == it.toString() }) return@synchronized
+        val merged=(incoming+existing).distinctBy {it.optString("id")}.sortedWith(compareByDescending<JSONObject>{it.optString("detected_at")}.thenByDescending{it.optString("id")})
         val target=historyFile(origin,token,group);val stream=target.startWrite()
         try{stream.write(JSONObject().put("changes",JSONArray(merged)).toString().toByteArray());target.finishWrite(stream)}catch(e: Exception){target.failWrite(stream);throw e}
     }
@@ -62,9 +73,35 @@ class Repository(private val context: Context) {
         if(origin!=server||token!=vault.get("session")||group!=selection)return@synchronized
         val f = file(path,origin,token,group); val stream = f.startWrite()
         try { stream.write(data.toString().toByteArray()); f.finishWrite(stream) } catch (e: Exception) { f.failWrite(stream); throw e }
+        if (path == "/v1/status" || path == "/v1/schedule") gridGeneration.incrementAndGet()
         cache.listFiles()?.sortedByDescending { it.lastModified() }?.drop(100)?.forEach { it.delete() }
     }
+    internal fun gridVersion() = gridGeneration.get()
+
+    internal fun <T> withSession(token: String, action: () -> T): T? = synchronized(sessionLock) {
+        val current = vault.session()
+        if (current?.token == token && current.valid()) action() else null
+    }
+
+    private fun reject(origin: String, token: String) = synchronized(sessionLock) {
+        val current = vault.session() ?: return@synchronized
+        if (!current.matches(origin, token) || current.revoked) return@synchronized
+        vault.saveSession(ViewerSession(origin, token, current.expires, revoked = true))
+        LocalReminders.clear(context)
+        RadiusSync.reset(context)
+    }
+
     suspend fun request(path: String, method: String = "GET", data: JSONObject? = null, origin: String = server, token: String = vault.get("session"), timeoutMillis: Int = 15000, cacheResponse: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
+        // Serialise competing reads of each mutable snapshot across foreground, alarms and workers.
+        val mutex = orderedReads[path]
+        if (mutex == null) exchange(path, method, data, origin, token, timeoutMillis, cacheResponse)
+        else mutex.withLock { exchange(path, method, data, origin, token, timeoutMillis, cacheResponse) }
+    }
+    private fun exchange(path: String, method: String, data: JSONObject?, origin: String, token: String,
+        timeoutMillis: Int, cacheResponse: Boolean): JSONObject {
+        val pairing = path == "/v1/viewer/pair" && method == "POST" && token.isEmpty()
+        fun allowed() = pairing || vault.session()?.let { it.matches(origin, token) && it.valid() } == true
+        if (!allowed()) throw ApiException(401)
         check(validServer(origin)) { "Потрібна HTTPS адреса сервера" }
         val requestSelection=selection
         val c = URL(origin.trimEnd('/') + path).openConnection() as HttpURLConnection
@@ -75,25 +112,69 @@ class Repository(private val context: Context) {
             c.setRequestProperty("Accept", "application/json")
             if(token.isNotBlank()) c.setRequestProperty("Authorization", "Bearer $token")
             if(data != null) { c.doOutput = true; c.setRequestProperty("Content-Type", "application/json"); c.outputStream.use { it.write(data.toString().toByteArray()) } }
-            if(c.responseCode !in 200..299) throw ApiException(c.responseCode)
+            val status = c.responseCode
+            if (status !in 200..299) {
+                // A denied optional Studio grant does not revoke the general Viewer session.
+                if (!pairing && (status == 401 || (status == 403 && path in orderedReads))) reject(origin, token)
+                throw ApiException(status)
+            }
             val result = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-            if(method == "GET" && cacheResponse) {save(path, result,origin,token,requestSelection);if(path.startsWith("/v1/changes"))rememberChanges(result,origin,token,requestSelection)}
-            if(method=="GET"&&path in listOf("/v1/status","/v1/schedule","/v1/viewer/preferences")&&origin==server&&token==vault.get("session")&&requestSelection==selection)LocalReminders.rebuild(context)
-            result
+            if (!allowed() || (!pairing && selection != requestSelection)) throw ApiException(401)
+            if (method == "GET" && cacheResponse) {
+                save(path, result, origin, token, requestSelection)
+                // Grouped details have a different baseline from the revision feed.
+                if (path.startsWith("/v1/changes") && !path.startsWith("/v1/changes/grouped-"))
+                    rememberChanges(result, origin, token, requestSelection)
+            }
+            return result
         } finally { c.disconnect() }
     }
-    suspend fun pair(origin: String, code: String) {
-        val result = request("/v1/viewer/pair", "POST", JSONObject().put("code", code.trim()).put("installation_id", installId), origin, "")
-        val token = result.getString("token"); require(token.length == 64)
-        withContext(Dispatchers.IO) {
-            RadiusSync.reset(context)
-            LocalReminders.clear(context);vault.put("session", token); cache.listFiles()?.forEach { it.delete() };historyDir.listFiles()?.forEach {it.delete()}
-            prefs.edit().putString("server", origin.trimEnd('/')).putString("expires", result.getString("expires_at")).remove("synced").commit()
+    /** GET schedule can refresh the provider itself. Recheck once, never retry in a loop. */
+    internal suspend fun reconcileStatus(status: JSONObject, plan: JSONObject, timeoutMillis: Int = 15000): JSONObject {
+        if (!scheduleAdvanced(plan, status)) return status
+        return try {
+            request("/v1/status", timeoutMillis = timeoutMillis)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException || (e is ApiException && e.status in listOf(401, 403))) throw e
+            status
         }
     }
+
+    suspend fun pair(origin: String, code: String) {
+        val result = request("/v1/viewer/pair", "POST", JSONObject().put("code", code.trim()).put("installation_id", installId), origin, "")
+        val session = ViewerSession(origin.trimEnd('/'), result.getString("token"), result.getString("expires_at"))
+        require(session.token.matches(Regex("[a-fA-F0-9]{64}")) && session.valid())
+        withContext(Dispatchers.IO) { replaceSession(session) }
+    }
+
+    private fun replaceSession(next: ViewerSession?) = synchronized(sessionLock) {
+        RadiusSync.reset(context)
+        LocalReminders.clear(context)
+        synchronized(cacheLock) {
+            // Remove the old binding before changing legacy preferences. An interruption
+            // can require pairing again, but can never route the new token to the old host.
+            vault.remove("session")
+            vault.remove("location")
+            vault.remove("push-registration")
+            vault.remove("push")
+            cache.listFiles()?.forEach { it.delete() }
+            historyDir.listFiles()?.forEach { it.delete() }
+            check(prefs.edit().remove("server").remove("expires").remove("synced").remove("schedule-selection").commit())
+            if (next != null) vault.saveSession(next)
+        }
+    }
+
     suspend fun disconnect() {
-        request("/v1/viewer/session", "DELETE")
-        withContext(Dispatchers.IO) { LocalReminders.clear(context);vault.remove("session");vault.remove("location"); cache.listFiles()?.forEach { it.delete() };historyDir.listFiles()?.forEach {it.delete()}; prefs.edit().remove("server").remove("synced").remove("schedule-selection").commit() }
+        val current = vault.session()
+        if (current?.valid() == true) {
+            try { request("/v1/viewer/session", "DELETE", origin = current.origin, token = current.token) }
+            catch (e: ApiException) { if (e.status != 401 && e.status != 403) throw e }
+        }
+        withContext(Dispatchers.IO) {
+            synchronized(sessionLock) {
+                if (current?.token == vault.session()?.token) replaceSession(null)
+            }
+        }
     }
     fun syncTime(): String? = prefs.getString("synced", null)
     fun markSync(iso: String) { prefs.edit().putString("synced", iso).apply() }
@@ -101,7 +182,7 @@ class Repository(private val context: Context) {
         LocalReminders.clear(context)
         synchronized(cacheLock) {
         if (group != selection) RadiusSync.reset(context)
-        prefs.edit().putString("schedule-selection",group).remove("synced").commit()
+        check(prefs.edit().putString("schedule-selection",group).remove("synced").commit())
         cache.listFiles()?.forEach { it.delete() }
         }
     }

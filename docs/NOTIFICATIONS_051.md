@@ -1,4 +1,6 @@
-# Update 3 / 0.5.1 contract — 2026-10-23
+# Архів · Update 3 / 0.5.1 contract — 2026-10-23
+
+> Документ описує попередню версію. Чинні умови й час сповіщень наведені в [плані приймання](TEST_PLAN.md), порядок оновлення — в [інструкції](RUNBOOK_V2.md).
 
 Backend 0.5.2 overrides the empty actual body with concise current-plan context; see NOTIFICATIONS_052.md. All state gates and cancellation rules below remain.
 

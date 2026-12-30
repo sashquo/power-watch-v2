@@ -13,7 +13,6 @@ const wallFormatter = new Intl.DateTimeFormat('en-US', {
   timeZone: KYIV_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
 });
-const clockFormatter = new Intl.DateTimeFormat('uk-UA', {timeZone:KYIV_TZ,day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const dateFormatter = new Intl.DateTimeFormat('en-GB', {timeZone:KYIV_TZ,year:'numeric',month:'2-digit',day:'2-digit'});
 
 /** Convert a Kyiv local date and minute-of-day into an ISO instant.
@@ -53,23 +52,25 @@ export function kyivMinuteToUtc(localDate, minute) {
   return out;
 }
 
+const validStatuses = new Set(['ScheduleApplies', 'WaitingForSchedule', 'EmergencyShutdowns', 'NoOutages']);
 export function parsePlannedResponse(payload, group) {
   const item = payload && typeof payload === 'object' ? payload[group] : null;
   if (!item || typeof item !== 'object') throw new Error('YASNO group missing');
   const slots = [];
   const days = [];
   const source=item.source==='DTEK'?'DTEK':'YASNO';
-  const validStatuses = new Set(['ScheduleApplies', 'WaitingForSchedule', 'EmergencyShutdowns', 'NoOutages']);
   for (const field of ['today', 'tomorrow']) {
     const day = item[field];
     if (!day || typeof day !== 'object' || !Array.isArray(day.slots) || typeof day.date !== 'string' || !validStatuses.has(day.status)) {
       throw new Error(`Invalid YASNO ${field} structure or status`);
     }
     const localDate = day.date.slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) throw new Error('Invalid YASNO day date');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)||localDate<'1900-01-01'||localDate>='9999-01-01'||
+        !Number.isFinite(Date.parse(localDate))||new Date(localDate).toISOString().slice(0,10)!==localDate||
+        days.some(d=>d.date_local===localDate)||day.slots.length>96) throw new Error('Invalid YASNO day date');
     days.push({date_local: localDate, status: day.status,source});
     for (const slot of day.slots) {
-      if (!Number.isInteger(slot.start) || !Number.isInteger(slot.end) || slot.start < 0 || slot.end > 1440 || slot.end <= slot.start || !['Definite', 'NotPlanned'].includes(slot.type)) {
+      if (!Number.isInteger(slot?.start) || !Number.isInteger(slot.end) || slot.start < 0 || slot.end > 1440 || slot.end <= slot.start || !['Definite', 'NotPlanned'].includes(slot.type)) {
         throw new Error('Invalid YASNO slot');
       }
       if (slot.type !== 'Definite') continue;
@@ -85,22 +86,35 @@ export function parsePlannedResponse(payload, group) {
   return { slots, days, sourceUpdatedAt };
 }
 
-export function kyivClock(iso) {
-  return clockFormatter.format(new Date(iso));
-}
-
-export function shouldSendThirtyMinuteReminder(slot, nowMs) {
-  if (slot.status !== 'ScheduleApplies') return false;
-  const lead = 30 * 60_000;
-  // Cron can be slightly late, accept only a 1-minute window.
-  return [slot.start_utc, slot.end_utc].some(iso => {
-    const delta = Date.parse(iso) - lead - nowMs;
-    return delta <= 0 && delta > -60_000;
-  });
-}
-
 export function kyivDate(iso) {
   const parts = dateFormatter.formatToParts(new Date(iso));
   const p = Object.fromEntries(parts.filter(x => x.type !== 'literal').map(x => [x.type,x.value]));
   return `${p.year}-${p.month}-${p.day}`;
+}
+
+// Reject a damaged snapshot as a unit. Dropping just the broken interval
+// would turn a missing observation into a shorter outage or an all-clear.
+export function archivedPlan(row) {
+  if (!row) return null;
+  let days, slots;
+  try {
+    days = JSON.parse(row.days_json);
+    slots = JSON.parse(row.slots_json);
+  } catch { return null; }
+  if (!Array.isArray(days) || !Array.isArray(slots) || !days.length) return null;
+  const dates = new Map();
+  for (const day of days) {
+    const date = day?.date_local;
+    if (typeof date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(date) ||
+        !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10) !== date ||
+        dates.has(date) || !validStatuses.has(day.status)) return null;
+    dates.set(date,day.status);
+  }
+  for (const slot of slots) {
+    if (!slot || !dates.has(slot.date_local) || dates.get(slot.date_local) !== slot.status) return null;
+    const from = Date.parse(slot.start_utc), to = Date.parse(slot.end_utc);
+    if (!(to > from) || new Date(from).toISOString() !== slot.start_utc || new Date(to).toISOString() !== slot.end_utc ||
+        kyivDate(from) !== slot.date_local || kyivDate(to-1) !== slot.date_local) return null;
+  }
+  return {days,slots};
 }

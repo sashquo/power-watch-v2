@@ -44,12 +44,31 @@ test('Atomic delivery lease allows only one concurrent claim',async t=>{
 test('Concurrent real dispatch prioritizes actual power and hands each message to FCM once',async t=>{
  t.mock.timers.enable({apis:['Date'],now:epoch});const e=await env();const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
  e.FCM_SERVICE_ACCOUNT=JSON.stringify({project_id:'TEST',client_email:'priority@test.invalid',private_key:privateKey.export({type:'pkcs8',format:'pem'})});
+ await e.DB.prepare("INSERT INTO events VALUES('BASE','TEST','startup','POWER_ON',?,?,90,1)").bind(at(-2),at(-2)).run();
  await e.DB.prepare("INSERT INTO events(event_id,device_id,kind,state,observed_at,received_at,battery_percent,plugged) VALUES('EVENT','TEST','transition','POWER_OFF',?,?,90,0)").bind(at(-1),at(0)).run();
  await e.DB.prepare("INSERT INTO device_state(device_id,last_known_state,last_observed_at,last_received_at) VALUES('TEST','POWER_OFF',?,?)").bind(at(-1),at(0)).run();
  for(const [key,category] of [['TEST','test'],['power:EVENT','power']]){
   await e.DB.prepare('INSERT INTO notification_log(notification_key,text,created_at,category,expires_at) VALUES(?,?,?,?,?)').bind(key,'TEST',at(0),category,at(5)).run();
   await e.DB.prepare("INSERT INTO push_delivery(notification_key,session_hash,next_attempt_at) VALUES(?,'TEST',?)").bind(key,at(0)).run();
  }
- const prior=globalThis.fetch,sent=[];globalThis.fetch=async(url,options)=>url.includes('oauth2')?Response.json({access_token:'TEST',expires_in:3600}):(sent.push(JSON.parse(options.body).message.data.category),Response.json({name:'TEST'}));
- try{await Promise.all([flushPush(e),flushPush(e)]);assert.deepEqual(sent,['power','test']);await flushPush(e);assert.equal(sent.length,2);}finally{globalThis.fetch=prior;}
+ const sent=[],started=Promise.withResolvers(),resume=Promise.withResolvers();
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+   if(url.includes('oauth2')){
+     started.resolve();
+     await resume.promise;
+     return Response.json({access_token:'TEST',expires_in:3600});
+   }
+   sent.push(JSON.parse(options.body).message.data.category);
+   return Response.json({name:'TEST'});
+ });
+ const first=flushPush(e);
+ try{
+   await Promise.race([started.promise,first.then(()=>assert.fail('power dispatch did not start'))]);
+   await flushPush(e);
+   assert.deepEqual(sent,[]);
+ }finally{resume.resolve();}
+ await first;
+ await flushPush(e);
+ assert.deepEqual(sent,['power','test']);
+ assert.deepEqual((await e.DB.prepare('SELECT attempts FROM push_delivery').all()).results.map(x=>x.attempts),[1,1]);
 });

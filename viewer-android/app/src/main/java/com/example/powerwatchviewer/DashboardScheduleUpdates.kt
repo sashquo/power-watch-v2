@@ -4,14 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.TrendingDown
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,27 +93,6 @@ internal fun dashboardScheduleUpdates(
 }
 
 @Composable
-internal fun DashboardScheduleUpdates(
-    plans: List<JSONObject>, changes: List<JSONObject>, group: String, threshold: Int, today: LocalDate
-) {
-    val published = remember(plans, today) { dashboardPublishedDays(plans, today) }
-    val updates = remember(changes, group, threshold, today) { dashboardScheduleUpdates(changes, group, threshold, today) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            ScheduleHeading("Графік")
-            for (day in published) DashboardPublishedSchedule(day, today)
-        }
-        if (updates.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                ScheduleHeading("Зміни графіка")
-                for (update in updates) DashboardScheduleRevision(update, today)
-            }
-        }
-    }
-}
-
-@Composable
 internal fun DashboardPublishedSchedule(day: DashboardPublishedDay, today: LocalDate) {
     val dateLabel = dayLabel(day.date.toString(), today.toString())
     ScheduleCard {
@@ -150,32 +123,6 @@ internal fun DashboardPublishedSchedule(day: DashboardPublishedDay, today: Local
     }
 }
 
-@Composable
-private fun DashboardScheduleRevision(update: DashboardScheduleUpdate, today: LocalDate) {
-    val delta = update.delta
-    val (icon, description, color) = when {
-        delta > 0 -> Triple(Icons.AutoMirrored.Filled.TrendingUp, "Більше без світла", dashboardColor("POWER_OFF"))
-        delta < 0 -> Triple(Icons.AutoMirrored.Filled.TrendingDown, "Менше без світла", dashboardColor("POWER_ON"))
-        else -> Triple(Icons.Filled.AccessTime, "Змінено час відключень", DashboardMuted)
-    }
-    ScheduleCard {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(32.dp).background(color.copy(alpha = .12f), RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = description, tint = color, modifier = Modifier.size(16.dp))
-            }
-            Text(dayLabel(update.date.toString(), today.toString()), Modifier.weight(1f),
-                color = DashboardText, fontFamily = DashboardMono, fontSize = 11.sp)
-            if (delta != 0.0) {
-                Text(signedMinutes(delta), color = color, fontFamily = DashboardMono, fontSize = 11.sp)
-            }
-        }
-        val affected = update.graphic.changed.map { it.start to it.end }
-        ScheduleExactWindows(scheduleWindowLabels(update.date, affected), "Змінені години")
-        ScheduleChangeTracks(update.graphic, fullDay = false, firstPublication = false, dashboard = true)
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleExactWindows(windows: List<ScheduleWindowLabel>, label: String, showOutageIcon: Boolean = false) {
@@ -187,15 +134,10 @@ private fun ScheduleExactWindows(windows: List<ScheduleWindowLabel>, label: Stri
             for (window in windows) {
                 Text(window.compact, Modifier.semantics { contentDescription = window.full },
                     color = DashboardText, fontFamily = DashboardMono, fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    fontWeight = FontWeight.SemiBold)
             }
         }
     }
-}
-
-@Composable
-private fun ScheduleHeading(text: String) {
-    Text(text, color = DashboardText, fontFamily = DashboardDisplay, fontSize = 13.sp)
 }
 
 @Composable

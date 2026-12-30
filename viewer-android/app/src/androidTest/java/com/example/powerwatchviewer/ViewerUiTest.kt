@@ -29,7 +29,7 @@ class ViewerUiTest {
     @get:Rule val permission=androidx.test.rule.GrantPermissionRule.grant(android.Manifest.permission.POST_NOTIFICATIONS)
     @Test fun emptyStateShowsPairingAndNavigation() {
         compose.setContent { PowerTheme { ViewerScreen(ViewerState(),null) } }
-        compose.onNodeWithText("Твоя розетка. Твої дані.").assertIsDisplayed()
+        compose.onNodeWithText("Підключення до Power Watch").assertIsDisplayed()
         compose.onNodeWithText("Під’єднатись").assertExists()
         compose.onNodeWithText("Зараз").assertDoesNotExist()
     }
@@ -114,7 +114,7 @@ class ViewerUiTest {
         assertTrue(studioEval("document.querySelector('.events').innerText").contains("Орієнтовно"))
         assertEquals("Екстрені відключення",studioEval("document.querySelector('.eta').textContent"))
         assertEquals("true",studioEval("document.documentElement.scrollWidth<=innerWidth"))
-        capture("reference-plan.png")
+        studioCapture("reference-plan")
         assertEquals("2", studioEval("document.querySelectorAll('.plan-day').length"))
     }
     @Test fun repeatedPowerNotificationsReturnToTheTopOfHome() {
@@ -171,7 +171,7 @@ class ViewerUiTest {
         listOf("TEST location", "Історія", "Статистика", "Налаштування").forEach { assertFalse(text.contains(it)) }
         studioEval("document.querySelector('footer').scrollIntoView()")
         waitStudio("document.querySelector('footer').getBoundingClientRect().bottom <= innerHeight + 1")
-        capture("v17-readings-large.png")
+        studioCapture("v17-readings-large")
     }
     @Test fun plannedFixtureShowsNextOutageCountdownOnHome() {
         val now = java.time.Instant.now()
@@ -193,7 +193,7 @@ class ViewerUiTest {
                 .put("days", days).put("slots", JSONArray().put(slot)))
         compose.setContent {
             PowerTheme {
-                Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().statusBarsPadding()) {
                     Text("ТЕСТОВІ ДАНІ · UI test", color=androidx.compose.ui.graphics.Color.White,
                         modifier=Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color(0xFF49305E)).padding(4.dp),
                         style=androidx.compose.material3.MaterialTheme.typography.labelSmall)
@@ -209,10 +209,10 @@ class ViewerUiTest {
         assertEquals("2", studioEval("document.querySelectorAll('.stats .summary').length"))
         studioEval("document.querySelector('.stats').scrollIntoView()")
         waitStudio("document.querySelector('.stats').getBoundingClientRect().top < innerHeight")
-        capture("v17-summary-test.png")
+        studioCapture("v17-summary-test")
         studioEval("window.scrollTo(0,0)")
         waitStudio("window.scrollY === 0")
-        capture("v17-top-test.png")
+        studioCapture("v17-top-test")
     }
     private fun capture(name: String) {
         val context=InstrumentationRegistry.getInstrumentation().targetContext

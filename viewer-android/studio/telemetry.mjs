@@ -1,6 +1,20 @@
 // Only native code applies the installation-specific grid source policy.
 export const clock = m => [Math.floor(m/60)%24,m%60].map(n=>String(n).padStart(2,'0')).join(':');
 
+// Older WebView ICU builds know only the previous spelling. An unsupported
+// zone must never abort module loading or silently display the phone's zone.
+export function kyivFormatter(seconds, Formatter = Intl.DateTimeFormat) {
+  const options = {hour:'2-digit',minute:'2-digit',hourCycle:'h23'};
+  if (seconds) options.second='2-digit';
+  for (const timeZone of ['Europe/Kyiv', 'Europe/Kiev']) {
+    try { return new Formatter('uk-UA', {...options,timeZone}); }
+    catch (error) { if (!(error instanceof RangeError)) throw error; }
+  }
+  return {format: () => '—'};
+}
+const minuteClock = kyivFormatter(false);
+const kyivTime = kyivFormatter(true);
+
 export function liveMode(energy) {
   const sample = energy?.fresh === true ? energy.current : null;
   const soc = sample?.battery_soc_pct;
@@ -10,12 +24,32 @@ export function liveMode(energy) {
   return {mode, telemetry, soc, load:sample?.output_total_w ?? null, sample};
 }
 
+export const liquidMode = mode => mode === 0 || mode === 1 ? mode : 2;
+export const maxPower = 3000;
+
+// The v17 estimate assumes a constant load and 12 W of station overhead.
+// Above the design limit the estimate must never suggest adding power.
+export function loadBudget(load, soc, minutes, runtime) {
+  if (![load, soc, minutes, runtime].every(Number.isFinite) ||
+      load < 0 || soc < 0 || soc > 100 || minutes <= 0 || runtime <= 0) return null;
+  const idle = 12;
+  const limit = Math.min(maxPower, Math.floor(runtime * (load + idle) / minutes - idle));
+  return {
+    short: minutes > runtime,
+    remaining: Math.max(0, Math.min(soc, soc * (1 - minutes / runtime))),
+    delta: limit < 0 ? null : Math.floor(limit - load)
+  };
+}
+
+export function budgetAction(delta) {
+  if (delta == null) return 'Навіть без навантаження не вистачить';
+  if (delta === 0) return 'Без запасу';
+  return delta < 0 ? 'Зменшити на' : 'Можна додати';
+}
+
 // Keep minutes with no reading empty, including failures of just one of the USB interfaces.
 export function minuteSeries(items, charging) {
   const rows=new Map();
-  const formatter = new Intl.DateTimeFormat('uk-UA',{
-    timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
-  });
   for (const item of items) {
     const minute = Math.floor(Date.parse(item.observed_at)/60000);
     if (Number.isFinite(minute)) rows.set(minute,item);
@@ -25,7 +59,7 @@ export function minuteSeries(items, charging) {
   return Array.from({length:end-start+1},(_,i)=>{
     const minute = start+i, item = rows.get(minute);
     return {
-      time:formatter.format(minute*60000),
+      time:minuteClock.format(minute*60000),
       watts:item?.online && item.cdc_ok ? (charging ? item.input_total_w : item.output_total_w) ?? null : null,
       soc:item?.online && item.hid_ok ? item.battery_soc_pct ?? null : null
     };
@@ -86,9 +120,6 @@ export function planLabel(day) {
   return 'Ще не опубліковано';
 }
 
-const kyivTime = new Intl.DateTimeFormat('uk-UA',{
-  timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
-});
 export function readingTime(sample) {
   const t=Date.parse(sample?.observed_at);
   return Number.isFinite(t)?kyivTime.format(t):'';

@@ -10,19 +10,23 @@ export async function syncGrid(env, now=Date.now()) {
   const feed=env.ECOFLOW_STUDIO_DB;
   if (!feed || feed===env.DB) throw new Error('missing_grid_feed');
   const cutoff=new Date(now-GRID_TTL*1000).toISOString(), asOf=new Date(now).toISOString();
-  const {results}=await feed.prepare(`SELECT observed_at,online,
+  const {results}=await feed.prepare(`SELECT observed_at,online,count(*) OVER (PARTITION BY observed_at) AS copies,
       CASE WHEN length(fields_json)<=8192 THEN fields_json ELSE '{}' END AS report
     FROM ecoflow_telemetry
     WHERE device_id=? AND source='relay' AND timestamp_basis='relay' AND retained=0
       AND observed_at>=? AND observed_at<=? AND received_at<=?
     ORDER BY observed_at DESC,received_at DESC,id DESC LIMIT 8`).bind(RELAY_DEVICE,cutoff,asOf,asOf).all();
-  const readings = new Map();
+  const readings = new Map(), received=new Map();
   for (const row of results) {
     const present=gridReading(project(row));
     const at=row.observed_at;
+    received.set(at,(received.get(at)??0)+1);
     if (!readings.has(at) || readings.get(at)!==present) readings.set(at,readings.has(at)?null:present);
   }
   if (!readings.size) return;
+  // If the bounded batch cuts through a timestamp, we cannot claim agreement.
+  const tail=results.at(-1);
+  if(tail.copies>received.get(tail.observed_at))readings.set(tail.observed_at,null);
   // On first activation establish just one baseline. Do not notify for any
   // transitions that happened before selection of this source.
   const started=await env.DB.prepare('SELECT 1 FROM device_state WHERE device_id=?').bind(GRID_ID).first();

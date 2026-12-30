@@ -17,6 +17,7 @@ import java.time.Instant
 import java.util.UUID
 
 internal fun localFixture(c: Context,start: Long,end: Long): Repository {
+    requireSandbox(c)
     val repo=Repository(c);LocalReminders.clear(c)
     repo.vault.put("session","TEST-local-only-"+UUID.randomUUID())
     c.getSharedPreferences("viewer",0).edit().putString("server","https://127.0.0.1:1").commit()
@@ -28,7 +29,7 @@ internal fun localFixture(c: Context,start: Long,end: Long): Repository {
     return repo
 }
 internal fun testSensor(state: String,observed: Long=System.currentTimeMillis())=JSONObject().put("sensor_schedule_group",BuildConfig.DEFAULT_GROUP).put("devices",JSONArray().put(JSONObject().put("device_id","TEST").put("last_known_state",state).put("effective_state",state).put("last_observed_at",Instant.ofEpochMilli(observed).toString())))
-internal fun clearLocalFixture(c: Context){LocalReminders.clear(c);Repository(c).vault.remove("session");c.getSharedPreferences("viewer",0).edit().remove("server").commit()}
+internal fun clearLocalFixture(c: Context){requireSandbox(c);LocalReminders.clear(c);Repository(c).vault.remove("session");c.getSharedPreferences("viewer",0).edit().remove("server").commit()}
 @RunWith(AndroidJUnit4::class)
 class ReminderTest {
     @get:Rule val permission=GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)

@@ -20,7 +20,8 @@ class RadiusUpdateTest {
         .put("effective_state", state).put("last_observed_at", at.toString())
         .put("last_confirmed_restoration_at", changed.toString())
         .put("last_transition_at", changed.toString())
-        .put("last_known_state", "POWER_ON").put("device_id", "private")
+        .put("current_state_since", changed.toString())
+        .put("last_known_state", state).put("device_id", "private")
 
     private fun status(sensor: JSONObject = device()) = JSONObject()
         .put("api_version", 1).put("sensor_schedule_group", "3.1")
@@ -143,5 +144,56 @@ class RadiusUpdateTest {
         val off = requireNotNull(RadiusReading.read(status(device("POWER_OFF", now)), now))
         assertTrue(off.shouldSend(on.state, observed, changed))
         assertTrue(on.shouldSend(on.state, observed.minusSeconds(1), changed.minusSeconds(600)))
+    }
+
+    @Test fun legacyTransitionAndRestorationCannotProveTheCurrentEpisode() {
+        for (state in listOf("POWER_ON", "POWER_OFF")) {
+            val input = device(state).apply { remove("current_state_since") }
+            val reading = requireNotNull(RadiusReading.read(status(input), now))
+            assertEquals(state, reading.state)
+            assertNull(reading.since)
+            assertEquals(2, reading.fields().size)
+            input.put("current_state_since", JSONObject.NULL)
+            assertNull(RadiusReading.read(status(input), now)?.since)
+            input.put("current_state_since", changed.toString())
+            assertEquals(changed, RadiusReading.read(status(input), now)?.since)
+        }
+    }
+
+    @Test fun newerPartNeverCarriesAnOlderPartOfTheUpdate() {
+        val both = requireNotNull(RadiusUpdate.encode(plan(), status(), "default", now))
+        val planOnly = requireNotNull(both.ordered(observed.plusSeconds(1), fetched.minusSeconds(1), "POWER_OFF"))
+        assertNull(planOnly.reading)
+        assertEquals(both.schedule, planOnly.schedule)
+        assertNull(both.ordered(observed, fetched.plusSeconds(1), "POWER_OFF"))
+        val readingOnly = requireNotNull(both.ordered(observed.minusSeconds(1), fetched.plusSeconds(1), "POWER_OFF"))
+        assertNull(readingOnly.schedule)
+        assertEquals(both.reading, readingOnly.reading)
+    }
+
+    @Test fun newerPlanNeedsAnotherStatusAndStaleMetadataRevokesIt() {
+        val initial = status()
+        val later = plan().put("fetched_at", fetched.plusSeconds(45).toString())
+        assertTrue(scheduleAdvanced(later, initial))
+        assertEquals("STALE", suppressConflictingPlan(later, initial)?.getString("state"))
+        assertEquals("FRESH", later.getString("state"))
+        val refreshed = status()
+        val meta = refreshed.getJSONObject("schedule").put("last_fetched_at", fetched.plusSeconds(45).toString())
+        assertTrue(!scheduleAdvanced(later, refreshed))
+        assertEquals(later, suppressConflictingPlan(later, refreshed))
+        meta.put("state","STALE").put("fresh",false)
+        assertEquals("STALE", suppressConflictingPlan(later, refreshed)?.getString("state"))
+        assertEquals("POWER_ON", RadiusUpdate.encode(later, refreshed, "default", now)?.reading?.state)
+        assertNull(RadiusUpdate.encode(later, refreshed, "default", now)?.schedule)
+    }
+
+    @Test fun contradictoryStateAndAnExplicitSourceFailureCannotPassAsFresh() {
+        val broken = status(device("POWER_OFF").put("last_known_state", "POWER_ON"))
+        assertNull(RadiusReading.read(broken, now))
+        val matching = status()
+        val invalid = plan().put("source_error", "timeout")
+        assertNull(RadiusUpdate.encode(invalid, matching, "default", now)?.schedule)
+        matching.getJSONObject("schedule").put("state", "SUSPENDED")
+        assertEquals("STALE", suppressConflictingPlan(plan(), matching, now.toEpochMilli())?.optString("state"))
     }
 }

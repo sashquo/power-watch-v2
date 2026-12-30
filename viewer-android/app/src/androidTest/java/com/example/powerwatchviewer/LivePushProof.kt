@@ -3,7 +3,6 @@ package com.example.powerwatchviewer
 import android.Manifest
 import android.app.NotificationManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -18,12 +17,14 @@ import java.io.File
 class LivePushProof {
     @get:Rule val permission=GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)
     @Test fun deployedWorkerDeliversThroughFirebaseWhileActivityIsClosed() = runBlocking {
-        val context=InstrumentationRegistry.getInstrumentation().targetContext
-        val folder=context.getExternalFilesDir(null)!!
+        val context=proofContext("livePush")
+        val folder=context.filesDir
         val privateFile=File(folder,"live-push-config.json")
         org.junit.Assume.assumeTrue("Opt-in live test requires a private temporary pairing fixture",privateFile.exists())
-        val input=JSONObject(privateFile.readText());privateFile.delete()
+        val input=try { JSONObject(privateFile.readText()) } finally { check(privateFile.delete()) }
+        org.junit.Assume.assumeTrue("Requires a sandbox Firebase app", PushSupport.available(context))
         val repo=Repository(context);val manager=context.getSystemService(NotificationManager::class.java)
+        check(!repo.connected) { "Use a clean sandbox for a temporary push session" }
         var eventId:String?=null
         var stage="pairing"
         try {
@@ -46,7 +47,7 @@ class LivePushProof {
             assertEquals("Тестове сповіщення",received.notification.extras.getString("android.text"))
             assertEquals(R.drawable.ic_notification,received.notification.smallIcon.resId)
             File(folder,"live-push-proof.json").writeText(JSONObject().put("tested_at",java.time.Instant.now().toString()).put("worker_fcm_accepted",true).put("android_notification_received",true).put("activity_launched",false).put("sensor_events_inserted",0).toString(2))
-        } catch(e:Exception) {throw AssertionError("Live push failed at $stage (${if(e is ApiException) "HTTP ${e.status}" else e.javaClass.simpleName})",e)} finally {
+        } catch(e:Exception) {throw AssertionError("Live push failed at $stage (${if(e is ApiException) "HTTP ${e.status}" else e.javaClass.simpleName})")} finally {
             runCatching {repo.disconnect()}
             eventId?.let {manager.cancel(it,0);context.getSharedPreferences("push-seen",0).edit().remove(it).commit()}
         }

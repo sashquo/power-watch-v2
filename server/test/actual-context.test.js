@@ -54,6 +54,8 @@ test('Unpublished today does not imply tomorrow is the next outage; known NoOuta
 const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 test('Dispatch reads revised plan after OAuth; a state transition cancels only future opposite reminders',async t=>{
   const {e,event,now}=await fixture(t);
+  const before=new Date(now-60000).toISOString();
+  await e.DB.prepare("INSERT INTO events VALUES('BASE','TEST','startup','POWER_OFF',?,?,89,0)").bind(before,before).run();
   const on=event;await e.DB.prepare('INSERT INTO events(event_id,device_id,kind,state,observed_at,received_at,battery_percent,plugged) VALUES(?,?,?,?,?,?,?,?)').bind(on.event_id,on.device_id,on.kind,on.state,on.observed_at,on.observed_at,90,1).run();
   await e.DB.prepare("INSERT INTO viewer_sessions(session_hash,installation_id,created_at,expires_at,push_token,preferences) VALUES('TEST','TEST',?,?,'TEST','{}')").bind(new Date(now).toISOString(),new Date(now+3600000).toISOString()).run();
   await e.DB.prepare("INSERT INTO notification_log(notification_key,text,created_at,category,expires_at) VALUES(?,? ,?,'power',?)").bind('power:'+on.event_id,'Світло є',new Date(now).toISOString(),new Date(now+300000).toISOString()).run();
@@ -67,7 +69,8 @@ test('Dispatch reads revised plan after OAuth; a state transition cancels only f
   const off={...on,event_id:randomUUID(),state:'POWER_OFF',plugged:0,observed_at:new Date(now).toISOString()};
   await receiveEvents(new Request('https://test.invalid/v1/events',{method:'POST',body:JSON.stringify({events:[off]})}),e);
   assert.ok((await e.DB.prepare("SELECT canceled_at FROM notification_log WHERE notification_key='TEST-start'").first()).canceled_at);
-  assert.equal((await e.DB.prepare("SELECT canceled_at FROM notification_log WHERE notification_key='TEST-end'").first()).canceled_at,null);
+  // An unrelated future window cannot promise a return for this earlier outage.
+  assert.ok((await e.DB.prepare("SELECT canceled_at FROM notification_log WHERE notification_key='TEST-end'").first()).canceled_at);
   await e.DB.prepare("INSERT INTO notification_log(notification_key,text,created_at,category,expires_at,context_json) VALUES('TEST-new-start','TEST',?,'planned_start',?,?)").bind(new Date(now).toISOString(),new Date(now+300000).toISOString(),JSON.stringify(context)).run();
   t.mock.timers.setTime(now+1000);
   await receiveEvents(new Request('https://test.invalid/v1/events',{method:'POST',body:JSON.stringify({events:[{...on,event_id:randomUUID(),observed_at:new Date(now+1000).toISOString()}]})}),e);

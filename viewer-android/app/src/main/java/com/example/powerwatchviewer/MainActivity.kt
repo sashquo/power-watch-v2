@@ -19,7 +19,7 @@ class MainActivity: ComponentActivity() {
     private val navigationRequest=mutableLongStateOf(0L)
     private val navigationChange=mutableStateOf<String?>(null)
     private fun readNavigation(intent: Intent) {
-        PushNotifications.fromIntent(this,intent)
+        // Launcher extras are untrusted. They can navigate, never acknowledge a notification.
         navigationChange.value=intent.getStringExtra("change_id")?.takeIf {it.matches(Regex("[a-zA-Z0-9-]{1,80}"))}
     }
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -69,7 +69,7 @@ test('maps documented NUT units and directions while excluding private raw metad
       battery_soc_pct:83.5, ac_input_voltage_v:229, ac_input_frequency_hz:50.2, ac_input_current_a:0.3,
       ac_output_voltage_v:230, ac_output_frequency_hz:50, ac_output_current_a:0.1, battery_voltage_v:50.3,
       battery_current_a:-2.7, battery_temperature_c:24.1, ac_input_w:25, ac_output_w:9,
-      load_pct:4, discharge_remaining_min:59, battery_direction:2, grid_present:true
+      load_pct:4, discharge_remaining_min:59, discharge_remaining_s:3551, battery_direction:2, grid_present:true
     },
     extra:{nut:{status:'OL CHRG',charger_status:'charging',runtime_seconds:3551,ups_realpower_w:11,ups_temperature_c:28.2}},
     online:true
@@ -137,7 +137,7 @@ test('invokes only upsc against loopback without passing the relay token to the 
 test('normalizes the verified DELTA 3 Max Plus report with grid opt-in held separately', () => {
   const output = 'battery.charge: 98\r\nbattery.runtime: 41700\r\nbattery.voltage: 13.0\r\nups.status: OB DISCHRG';
   assert.deepEqual(nutSample(output,observedAt).metrics,{
-    battery_soc_pct:98, battery_voltage_v:13, discharge_remaining_min:695,
+    battery_soc_pct:98, battery_voltage_v:13, discharge_remaining_min:695, discharge_remaining_s:41700,
     battery_direction:1, grid_present:null
   });
   assert.equal(nutSample(output,observedAt,true).metrics.grid_present,false);
@@ -227,4 +227,30 @@ test('spool limits are explicit, expired packets are dropped, and reused data ca
     now:() => now() + 7*86_400_000,send:unexpected
   }),0);
   assert.equal(spool.usage().rows,0);
+});
+
+test('NUT isolates clock jumps and individual bad samples, keeps pending measurements through service failures',async t=>{
+  const config = nutConfigFromEnv(environment);
+  const spool = openSpool(':memory:');
+  t.after(()=>spool.close());
+  const now = ()=>Date.parse(observedAt);
+  for (const [charge,offset] of [[99,3600000],[40,-2000],[41,-1000],[42,0]]) {
+    await captureNut(config,spool,undefined,{now:()=>now()+offset,read:async()=> 'battery.charge: '+charge});
+  }
+  for (const status of [401,429,503]) {
+    await assert.rejects(sendQueuedNut(config,spool,undefined,{now,send:async()=>{throw new Error('relay_http_'+status);}}),
+      /relay_http_/);
+    assert.equal(spool.nextBatch().length,3);
+  }
+  const accepted=[];
+  const send = async (_config,samples)=>{
+    if (samples.some(item=>item.metrics.battery_soc_pct === 41)) {
+      throw Object.assign(new Error('relay_http_400'),{issue:'invalid_relay_sample'});
+    }
+    accepted.push(...samples.map(item=>item.metrics.battery_soc_pct));
+  };
+  assert.equal(await sendQueuedNut(config,spool,undefined,{now,send}),2);
+  assert.deepEqual(accepted,[40,42]);
+  assert.equal(spool.usage().rows,2);
+  assert.equal(spool.nextBatch().length,0);
 });

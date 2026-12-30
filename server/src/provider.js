@@ -27,7 +27,7 @@ function nextDate(date){return new Date(Date.parse(date)+86400000).toISOString()
 function object(value){return value&&typeof value==='object'&&!Array.isArray(value);}
 
 /** DTEK's "fact" is its published daily plan, NEVER a measured power state. */
-export function parseDtekPage(html,now=Date.now()) {
+export function parseDtekPage(html,now=Date.now(),primary=null) {
   if(typeof html!=='string'||html.length>2_000_000)throw invalid();
   const published=flag(html,'showTableFact'),fact=inlineJson(html,'fact');
   if(!object(fact.data)||Object.keys(fact.data).length>7||!Number.isSafeInteger(fact.today))throw invalid();
@@ -48,6 +48,7 @@ export function parseDtekPage(html,now=Date.now()) {
   if(!groups.size)throw invalid();
   const payload={};
   for(const group of groups) {
+    try {
     const item={source:'DTEK',updatedOn};
     for(const [field,date] of [['today',today],['tomorrow',tomorrow]]) {
       const hours=byDate.get(date)?.['GPV'+group];
@@ -72,6 +73,9 @@ export function parseDtekPage(html,now=Date.now()) {
       item[field]=day;
     }
     payload[group]=item;
+    } catch (error) {
+      if(!primary||group===primary)throw error;
+    }
   }
   return payload;
 }
@@ -89,7 +93,7 @@ async function dtekPayload(env) {
   try {
     const body=JSON.parse(raw);
     if(body.success!==true||typeof body.result!=='string')throw invalid();
-    const payload=parseDtekPage(body.result);
+    const payload=parseDtekPage(body.result,Date.now(),env.YASNO_GROUP);
     if(env.YASNO_MAPPING_VERIFIED==='true')parsePlannedResponse(payload,env.YASNO_GROUP);
     return payload;
   } catch {
@@ -150,6 +154,7 @@ function validatedFallback(payload,group,now=Date.now()) {
     if(!/^\d{1,2}\.\d$/.test(key))continue;
     try {
       validateFallback(item,calendar,now);
+      parsePlannedResponse(payload,key);
       valid[key]=item;
     } catch {
       if(key===group)throw invalid();
@@ -160,7 +165,10 @@ function validatedFallback(payload,group,now=Date.now()) {
 }
 
 export async function providerPayload(env) {
-  if(env.SCHEDULE_PROVIDER!=='DTEK')return yasnoPayload(env);
+  if(env.SCHEDULE_PROVIDER!=='DTEK'){
+    if(env.YASNO_MAPPING_VERIFIED!=='true'||!/^\d{1,2}\.\d$/.test(env.YASNO_GROUP??''))throw invalid();
+    return validatedFallback(await yasnoPayload(env),env.YASNO_GROUP);
+  }
   try {
     return await dtekPayload(env);
   } catch(error) {

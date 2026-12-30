@@ -1,13 +1,29 @@
+import {GRID_ID} from './grid.js';
 import {mergeIntervals} from './schedule.js';
 const ms=s=>Date.parse(s),duration=(a,b)=>Math.max(0,b-a)/60000;
 export function comparePlan(events,segments,slots,now=Date.now(),basis='current') {
-  const rows=[...events].filter(e=>ms(e.observed_at)<=now).sort((a,b)=>a.observed_at.localeCompare(b.observed_at)||a.event_id.localeCompare(b.event_id));
+  // Group equal instants before matching transitions. The predecessor may
+  // itself be disputed. A single pass avoids rescanning a month per boundary.
+  const rows=events.filter(e=>ms(e.observed_at)<=now).sort((a,b)=>a.observed_at.localeCompare(b.observed_at));
+  const edges=new Map();
+  let previous=null;
+  for(let i=0;i<rows.length;){
+    const row=rows[i],at=ms(row.observed_at);
+    let disputed=false,startup=false,transition=false;
+    do{
+      const r=rows[i++];
+      disputed ||= r.state!==row.state;
+      startup ||= r.kind==='startup';
+      transition ||= r.kind==='transition';
+    }while(i<rows.length&&ms(rows[i].observed_at)===at);
+    const gap=row.device_id===GRID_ID?90000:900000;
+    if(!disputed&&!startup&&transition&&previous&&previous.state!==row.state&&at-previous.at<=gap)
+      edges.set(at,row);
+    previous=disputed||row.state==='UNKNOWN'?null:{at,state:row.state};
+  }
   const boundary=(at,state)=>{
-    const matches=rows.filter(e=>ms(e.observed_at)===ms(at));
-    if(matches.some(e=>e.state!==state))return null;
-    const e=matches.find(e=>e.kind==='transition'&&e.state===state);if(!e)return null;
-    const p=rows.filter(r=>ms(r.observed_at)<ms(at)).at(-1);
-    return p&&p.state!==state&&ms(at)-ms(p.observed_at)<=15*60000?e.observed_at:null;
+    const row=edges.get(ms(at));
+    return row?.state===state?row.observed_at:null;
   };
   const plans=mergeIntervals(slots.filter(s=>s.status==='ScheduleApplies'));
   const episodes=segments.filter(s=>s.state==='POWER_OFF'&&ms(s.start)<now).map((s,i)=>{

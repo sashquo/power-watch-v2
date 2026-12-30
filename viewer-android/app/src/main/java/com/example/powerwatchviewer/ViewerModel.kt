@@ -30,11 +30,17 @@ internal fun ViewerState.withGridStatus(next: JSONObject): ViewerState {
         timeline = null, analytics = null, previousAnalytics = null, stability = null, stabilityError = null)
 }
 
+// On a cold start a notification may load its details before the cache finishes.
+// Preserve that navigation while rejecting restores from a different grid scope.
+internal fun ViewerState.acceptsRestore(start: ViewerState): Boolean =
+    connected == start.connected && server == start.server && deviceId == start.deviceId &&
+        group == start.group && selectedDate == start.selectedDate && status === start.status
+
 class ViewerModel(app: Application) : AndroidViewModel(app) {
     val repository = Repository(app)
     val locationStore = LocationStore(app)
     private val settings = app.getSharedPreferences("screen", 0)
-    private val mutable = MutableStateFlow(ViewerState(connected = repository.connected, server = repository.server, deviceId = settings.getString("device", "") ?: "",location=locationStore.label(),group=locationStore.value().optString("group",BuildConfig.DEFAULT_GROUP)))
+    private val mutable = MutableStateFlow(ViewerState(connected = repository.configured, server = repository.server, deviceId = settings.getString("device", "") ?: "",location=locationStore.label(),group=locationStore.value().optString("group",BuildConfig.DEFAULT_GROUP)))
     val state = mutable.asStateFlow()
     private val lock = Mutex()
     private var refreshJob: Job?=null
@@ -52,7 +58,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
         val from = LocalDate.parse(today()).minusDays(s.days.toLong()-1)
         return "/v1/analytics?from=$from&to=${today()}&device_id=${s.deviceId}"
     }
-    init { viewModelScope.launch { restore(); refresh() }; BackgroundSync.schedule(app) }
+    init { viewModelScope.launch { lock.withLock { restore() }; refresh() }; BackgroundSync.schedule(app) }
     private suspend fun restore() = withContext(Dispatchers.IO) {
         val s = mutable.value
         val status = repository.cached("/v1/status")
@@ -61,9 +67,10 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
         val prefs = repository.cached("/v1/viewer/preferences")
         val revisions=repository.cached("/v1/schedule/revisions?limit=20")
         val schedule=repository.cached("/v1/schedule")
-        val group=repository.cached("/v1/viewer/location")?.optString("group")
-            ?.takeIf {it.isNotBlank()&&it!="null"}?:schedule?.optString("group")?.takeIf {it.isNotBlank()&&it!="null"}?:s.group
-        mutable.update { it.copy(status = status, deviceId = device, schedule = schedule, group = group,
+        val group = (schedule?.opt("group") as? String)?.takeIf { it.isNotBlank() }
+            ?: (repository.cached("/v1/viewer/location")?.opt("group") as? String)?.takeIf { it.isNotBlank() }
+            ?: s.group
+        mutable.update { if (!it.acceptsRestore(s)) it else it.copy(status = status, deviceId = device, schedule = suppressConflictingPlan(schedule, status), group = group,
             timeline = if (device.isBlank()) null else repository.cached(timelinePath(selected)),
             analytics = if (device.isBlank()) null else repository.cached(analyticsPath(selected)),
             events = repository.cached("/v1/events?limit=50")?.optJSONArray("events")?.objects() ?: emptyList(),
@@ -79,19 +86,29 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     }
     fun refresh() { if(refreshJob?.isActive==true)return;refreshJob=viewModelScope.launch { sync() } }
     private suspend fun sync() = lock.withLock {
-        if(!repository.connected) return@withLock
+        if (!repository.connected) {
+            if (repository.configured) {
+                mutable.update { it.copy(loading = false, offline = true, error = errorLabel(ApiException(401))) }
+                LocalReminders.rebuildAsync(getApplication())
+            }
+            return@withLock
+        }
         mutable.update { it.copy(loading = true, error = null, connected = true) }
         try {
             val status = repository.request("/v1/status")
-            mutable.update { it.withGridStatus(status) }
+            mutable.update { it.withGridStatus(status).copy(schedule = suppressConflictingPlan(it.schedule, status)) }
             val schedule = RadiusSync.fetchScheduleAfterStatus(getApplication(), repository)
-            val location = repository.request("/v1/viewer/location")
-            val group=location.optString("group").takeIf {it!="null"&&it.isNotBlank()}?:""
+            val latest = repository.reconcileStatus(status, schedule)
+            mutable.update { it.withGridStatus(latest).copy(schedule = suppressConflictingPlan(schedule, latest)) }
+            // The scoped plan already identifies its group. A separate lookup is only
+            // necessary for an incomplete response, not every minute.
+            val group = (schedule.opt("group") as? String)?.takeIf { it.isNotBlank() }
+                ?: (repository.request("/v1/viewer/location").opt("group") as? String).orEmpty()
             if (mutable.value.group != group) {
                 closeChange()
                 RadiusSync.reset(getApplication())
             }
-            mutable.update { it.copy(schedule=schedule,group=group,timeline=it.timeline.takeIf {_ -> it.group==group}) }
+            mutable.update { it.copy(group=group,timeline=it.timeline.takeIf {_ -> it.group==group}) }
             RadiusSync.enqueue(getApplication())
             refreshChanges()
             val snapshot = mutable.value
@@ -102,21 +119,12 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
                 else it
             }
             val prefs = repository.request("/v1/viewer/preferences")
-            val analytics = if (snapshot.deviceId.isBlank()) null else repository.request(analyticsPath(snapshot))
-            val events = repository.request("/v1/events?limit=50")
-            val revisions = repository.request("/v1/schedule/revisions?limit=20")
             val at = Instant.now().toString(); repository.markSync(at)
             mutable.update { current -> current.copy(preferences = preferenceMap(prefs),scheduleThreshold=prefs.optJSONObject("preferences")?.optInt("schedule_threshold_minutes",10)?:10,
-                analytics = if(current.days == snapshot.days && current.deviceId == snapshot.deviceId) analytics else current.analytics,
-                events = if(current.eventsPaged)(events.getJSONArray("events").objects()+current.events).distinctBy { e->e.optString("event_id") } else events.getJSONArray("events").objects(),
-                cursor = if(current.eventsPaged)current.cursor else events.optString("next_cursor").takeIf { it != "null" && it.isNotBlank() },
-                revisions = if(current.revisionsPaged)((revisions.optJSONArray("revisions")?.objects()?:emptyList())+current.revisions).distinctBy { r->r.optString("id") } else revisions.optJSONArray("revisions")?.objects() ?: emptyList(),
-                revisionCursor=if(current.revisionsPaged)current.revisionCursor else revisions.optString("next_cursor").takeIf { it!="null"&&it.isNotBlank() },
                 syncedAt = at, offline = false, loading = false, sessionExpires = prefs.optString("expires_at"),
                 pushStatus = when { !PushSupport.available(getApplication()) -> "Push ще не під’єднані"; !prefs.optBoolean("fcm_configured") -> "Сервер push ще не готовий"; prefs.optBoolean("push_registered") -> "Push під’єднані"; else -> "Під’єдную push…" }) }
-            PushSupport.register(getApplication())
-            if (snapshot.deviceId.isNotBlank()) refreshStability()
-        } catch(e: Exception) {
+            if (!prefs.optBoolean("push_registered") && prefs.optBoolean("fcm_configured")) PushSupport.register(getApplication())
+        } catch (e: CancellationException) { throw e } catch(e: Exception) {
             mutable.update { it.copy(loading = false, offline = true, error = errorLabel(e)) }
         } finally {withContext(Dispatchers.IO){LocalReminders.rebuild(getApplication())}}
     }
@@ -263,7 +271,9 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
             repository.server == origin && repository.vault.get("session") == session
         changeDetailJob = viewModelScope.launch {
             val cached = withContext(Dispatchers.IO) {
-                repository.changeHistory().find { it.optString("id") == id && matchesViewerGroup(it, group) }
+                if (id.startsWith("grouped-")) repository.cached("/v1/changes/$id")?.optJSONObject("change")
+                    ?.takeIf { it.optString("id") == id && matchesViewerGroup(it, group) }
+                else repository.changeHistory().find { it.optString("id") == id && matchesViewerGroup(it, group) }
             }
             if (!matches(mutable.value)) return@launch
             if (cached != null) {
@@ -283,7 +293,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (_: Exception) {
                 mutable.update {
-                    if (matches(it)) it.copy(changesError = "Цю зміну ще не збережено. Потрібен інтернет")
+                    if (matches(it)) it.copy(missingChangeId = id, changesError = "Цю зміну ще не збережено. Потрібен інтернет")
                     else it
                 }
             }
@@ -292,7 +302,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     fun closeChange() {
         changeDetailJob?.cancel()
         changeDetailJob = null
-        mutable.update { it.copy(changeDetail = null) }
+        mutable.update { it.copy(changeDetail = null, missingChangeId = null) }
     }
     fun refreshStability(){if(!repository.connected)return;viewModelScope.launch {val snapshot=mutable.value;try{val result=repository.request(stabilityPath(snapshot));val history=withContext(Dispatchers.IO){result.optJSONObject("latest_change")?.let {repository.rememberChanges(JSONObject().put("change",it))};repository.changeHistory()};mutable.update{if(it.group==snapshot.group&&it.deviceId==snapshot.deviceId)it.copy(stability=result,stabilityError=null,changes=history) else it}}catch(_: Exception){mutable.update{it.copy(stabilityError="Аналітика поки зі збережених даних")}}}}
     fun threshold(value: Int){viewModelScope.launch {lock.withLock {try{val result=repository.request("/v1/viewer/preferences","PATCH",JSONObject().put("schedule_threshold_minutes",value));withContext(Dispatchers.IO){repository.save("/v1/viewer/preferences",result)};mutable.update{it.copy(scheduleThreshold=value,preferences=preferenceMap(result))};refreshStability()}catch(_: Exception){mutable.update{it.copy(changesError="Поріг не зберігся. Перевір інтернет")}}}}}
@@ -316,13 +326,13 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     } } }
     fun disconnect() { viewModelScope.launch { lock.withLock {
         closeChange()
-        RadiusSync.reset(getApplication())
-        try { repository.disconnect(); mutable.value=ViewerState() }
-        catch(e: ApiException) { if(e.status==401) { LocalReminders.clear(getApplication());repository.vault.remove("session");mutable.value=ViewerState() } else mutable.update { it.copy(error=errorLabel(e)) } }
+        changesJob?.cancel(); comparisonJob?.cancel(); energyJob?.cancel()
+        try { repository.disconnect(); mutable.value=ViewerState(server = repository.server) }
+        catch(e: ApiException) { mutable.update { it.copy(error=errorLabel(e)) } }
         catch(e: Exception) { mutable.update { it.copy(error="Щоб вийти, під’єднайся до інтернету") } }
     } } }
     private fun errorLabel(e: Exception): String = when {
-        e is ApiException && e.status==401 -> "Код або підключення вже не діють. Під’єднайся знову."
+        e is ApiException && e.status in listOf(401, 403) -> "Код або підключення вже не діють. Під’єднайся знову."
         e is ApiException && e.status==429 -> "Зачекай хвилину й спробуй ще"
         e is ApiException -> "Сервер відповів HTTP ${e.status}. Поки показую кеш."
         else -> "Не оновилось. Перевір інтернет."

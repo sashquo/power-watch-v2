@@ -32,3 +32,11 @@ test('Only full known ON coverage can say no outage; empty telemetry never means
   assert.equal(data(rows).windows[0].status,'no_outage');assert.equal(data(rows).powered_during_plan_minutes,60);
   assert.equal(data([]).windows[0].status,'unobserved');assert.equal(data([]).windows[0].measured_minutes,null);
 });
+
+test('A disputed predecessor or an unobserved grid gap is not an exact boundary',()=>{
+  const rows=[event(54,'POWER_ON'),event(54,'POWER_OFF'),event(55,'POWER_OFF','transition'),event(56,'POWER_OFF')];
+  const comparison=data(rows);
+  assert.equal(comparison.episodes[0].off_at,null);
+  const grid=[event(54,'POWER_ON'),event(55,'POWER_OFF','transition'),event(57,'POWER_OFF')].map(e=>({...e,device_id:'ecoflow-usb'}));
+  assert.equal(data(grid).episodes.length,0);
+});

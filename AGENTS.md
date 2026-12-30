@@ -2,9 +2,9 @@
 
 After verifying each requested Power Watch update, commit the scoped source and documentation changes and push them to the configured GitHub repository. Check the staged files for credentials, private location settings and generated artifacts before committing. Treat Cloudflare deployments as a separate step.
 
-# Current state — 2026-11-06
+# Current state — 2026-12-30
 
-The starter/scaffold claims below are historical. Read the current STATUS.md and docs/UPDATE_090.md before describing what exists: Viewer 0.9.0 and Sensor 0.2.1 have installable APKs. Test claims remain limited to their recorded environments. Preserve private location config, Sensor logic, read-only session scopes, cached history and notification gates. The prepared backend Update 5 has not been deployed by this UI update; its separately requested deployment approval is still required.
+Read STATUS.md, docs/V17_API.md and docs/DEPLOY.md for the current installation, candidate builds and migration order. The 2026-10-08 scaffold status below and docs/UPDATE_090.md are historical. Preserve private location config, source selection, Sensor logic, read-only session scopes, cached history and notification gates. Keep lab instrumentation separate from installed apps. Record the actual environments tested. Production changes require separate approval.
 
 # Project instructions for coding agents
 

@@ -29,10 +29,10 @@ internal data class RadiusReading(
         fun read(status: JSONObject, now: Instant): RadiusReading? {
             if (status.opt("api_version") != 1) return null
             val d = primaryGridDevice(status) ?: return null
-            val state = d.optString("effective_state")
+            val state = effectiveState(d, now.toEpochMilli())
             if (state != "POWER_ON" && state != "POWER_OFF") return null
             val observed = runCatching { Instant.parse(d.getString("last_observed_at")) }.getOrNull() ?: return null
-            val since = runCatching { Instant.parse(d.getString(startKey(state))) }.getOrNull()
+            val since = runCatching { Instant.parse(d.getString("current_state_since")) }.getOrNull()
                 ?.takeIf { it > Instant.EPOCH && it <= observed }
             return RadiusReading(state, observed, since, gridReadingTtlSeconds(d)).takeIf { it.isCurrent(now) }
         }
@@ -61,6 +61,12 @@ internal class RadiusUpdate private constructor(
 
     fun current(now: Instant): RadiusUpdate? = create(group, schedule?.takeIf { it.isCurrent(now) },
         reading?.takeIf { it.isCurrent(now) })
+
+    // A newer schedule cannot make an older reading safe to resend, or vice versa.
+    fun ordered(lastObserved: Instant?, lastFetched: Instant?, lastState: String?): RadiusUpdate? =
+        create(group, schedule?.takeIf { lastFetched == null || it.fetchedAt >= lastFetched },
+            reading?.takeIf { lastObserved == null || it.observed > lastObserved ||
+                (it.observed == lastObserved && it.state == lastState) })
 
     fun readingOnly(): RadiusUpdate? = create(group, null, reading)
 

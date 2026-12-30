@@ -261,7 +261,7 @@ test('retention expires raw payload, telemetry, diagnostics and events independe
   const again=await pruneEcoFlow(db,{now:observed+91*86_400_000});
   assert.equal(again.ecoflow_telemetry,1);
   assert.equal(again.ecoflow_diagnostics,1);
-  assert.deepEqual((await getEcoFlowLatest(db,deviceId)).fields.permanentShape.value,{x:1});
+  assert.deepEqual((await getEcoFlowLatest(db,deviceId)).fields,{});
 });
 
 test('equal observation times prefer the most recently received patch, then a deterministic ID',async()=>{
@@ -295,4 +295,48 @@ test('unbounded future keys remain in history while latest JSON keeps the freshe
   const {items}=await readEcoFlowHistory(db,deviceId,{from:hour,to:nextHour});
   assert.deepEqual(items[0].fields,right);
   assert.deepEqual(items[1].payload,{params:left});
+});
+
+test('retention removes expired latest keys without touching newer values or revisions',async()=>{
+  const db=new TestDB(), now=observed+95*86400000;
+  await archive(db,{customValue:17,level:12});
+  await archive(db,{level:13},{observedAt:now-5000,receivedAt:now});
+  await pruneEcoFlow(db,{now});
+  const latest=await getEcoFlowLatest(db,deviceId);
+  assert.equal(latest.revision,2);
+  assert.equal(latest.fields.customValue,undefined);
+  assert.equal(latest.fields.level.value,13);
+});
+
+test('large projected patches exceed the byte budget independently of the number of samples',async()=>{
+  const db=new TestDB();
+  for(let i=0;i<50;i++)await archive(db,{description:'x'.repeat(180000)},
+    {observedAt:observed+i,receivedAt:observed+100});
+  const window=await loadEcoFlowAggregationWindow(db,deviceId,{from:hour,to:nextHour});
+  assert.equal(window.truncated,true);
+  assert.ok(window.items.length>0 && window.items.length<50);
+});
+
+test('10k indexed history and payload pairs survive rollback, upgrade and source binding migration',()=>{
+  const db=new DatabaseSync(':memory:');
+  const migration=name=>readFileSync(new URL('../migrations/'+name+'.sql',import.meta.url),'utf8');
+  try {
+    db.exec('PRAGMA foreign_keys=ON');
+    db.exec(migration('0009_ecoflow_telemetry'));
+    db.prepare('INSERT INTO ecoflow_devices(device_id,created_at) VALUES(?,?)').run(deviceId,hour);
+    // A retained packet skips projection. Preserve a separate live baseline.
+    db.exec(`WITH RECURSIVE series(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM series WHERE n<10000)
+      INSERT INTO ecoflow_telemetry SELECT 'record-'||n,'delta-3-max','mqtt','${hour}','${hour}','vendor',
+        1,n<>1,json_object('level',n%101) FROM series;
+      INSERT INTO ecoflow_raw_payloads SELECT id,received_at,fields_json FROM ecoflow_telemetry;`);
+    for (const action of ['ROLLBACK','COMMIT']) {
+      db.exec('BEGIN');
+      for(const name of ['0010_ecoflow_relay_provenance','0011_ecoflow_live','0012_ecoflow_scope']) db.exec(migration(name));
+      db.exec(action);
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+      assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+      assert.equal(db.prepare('SELECT COUNT(*) n FROM ecoflow_telemetry t JOIN ecoflow_raw_payloads r ON r.id=t.id WHERE t.fields_json=r.payload_json').get().n,10000);
+      assert.equal(db.prepare('SELECT revision FROM ecoflow_latest').get().revision,1);
+    }
+  } finally { db.close(); }
 });

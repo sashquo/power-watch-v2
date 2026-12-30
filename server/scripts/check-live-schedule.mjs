@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import {kyivDate,parsePlannedResponse,mergeIntervals} from '../src/schedule.js';
 
 // Read-only verification. Supply credentials through the process environment.
-const base=process.env.POWER_WATCH_URL??'https://power-watch.power-watch-worker.workers.dev';
+const base=process.env.POWER_WATCH_URL;
 const token=process.env.DEVICE_TOKEN;
-assert.ok(new URL(base).protocol==='https:'&&token,'HTTPS URL and DEVICE_TOKEN are required');
+assert.ok(base && new URL(base).origin===base && new URL(base).protocol==='https:'&&token,'HTTPS URL and DEVICE_TOKEN are required');
 const checks=[];
 async function read(path) {
   const response=await fetch(new URL(path,base),{
@@ -19,9 +19,8 @@ function check(name,condition) {
 }
 
 check('service_healthy',(await read('/health')).ok===true);
-const denied=await fetch(new URL('/v1/schedule',base),{redirect:'manual',signal:AbortSignal.timeout(12000)});
-check('authentication_required',denied.status===401);
-const schedule=await read('/v1/schedule');
+// Anonymous denial is tested with a local DB; live denial increments rate limits.
+const schedule=await read('/v1/schedule?cached=1');
 check('current_schedule_fresh',schedule.state==='FRESH'&&!schedule.source_error);
 const age=Date.now()-Date.parse(schedule.fetched_at);
 check('checked_within_30_minutes',age>=0&&age<30*60000);

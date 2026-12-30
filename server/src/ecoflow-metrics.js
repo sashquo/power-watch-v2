@@ -22,6 +22,7 @@ export const ECOFLOW_FIELD_CATALOG = Object.freeze({
   discharge_limit_pct: {path:'cmsMinDsgSoc',aliases:['cms_min_dsg_soc'],type:'unsigned',unit:'%'},
   backup_reserve_pct: {path:'backupReverseSoc',aliases:['backup_reverse_soc'],type:'unsigned',unit:'%'},
   discharge_remaining_min: {path:'cmsDsgRemTime',aliases:['cms_dsg_rem_time'],type:'unsigned',unit:'min'},
+  discharge_remaining_s: {path:null,type:'number',unit:'s'},
   charge_remaining_min: {path:'cmsChgRemTime',aliases:['cms_chg_rem_time'],type:'unsigned',unit:'min'},
   battery_direction: {path:'cmsChgDsgState',aliases:['cms_chg_dsg_state'],type:'unsigned',unit:null},
   ac_output_flow: {path:'flowInfoAcOut',aliases:['flow_info_ac_out'],type:'unsigned',unit:null,note:'4 means off.'},
@@ -131,6 +132,7 @@ function decode(value, definition, rule, name) {
   if (definition.type === 'unsigned' && number < 0) return null;
   if (definition.unit === '%' && (number < 0 || number > 100)) return null;
   if (definition.unit === 'min' && (number < 0 || number > MAX_DEVICE_ETA_MIN)) return null;
+  if (definition.unit === 's' && (number < 0 || number > MAX_DEVICE_ETA_MIN * 60)) return null;
   if (['W','Wh','V','Hz','cycles'].includes(definition.unit) && name !== 'battery_power_w' && number < 0) return null;
   return number;
 }
@@ -213,6 +215,10 @@ export function normalizeEcoFlow(fields = {}, {
   const conflict = direction !== BATTERY_UNKNOWN && inferred !== BATTERY_UNKNOWN &&
     direction !== inferred && inferred !== 'BATTERY_IDLE';
   const battery = conflict ? BATTERY_UNKNOWN : direction === BATTERY_UNKNOWN ? inferred : direction;
+  // Metadata from a connected adapter is not evidence of a connected station.
+  if (availability === ONLINE && online !== true && !Object.keys(metricTimes).length) {
+    availability = 'DEVICE_UNKNOWN';
+  }
   return {
     observed_at:iso(sampleAt), availability, grid, battery, metrics,
     quality:{
@@ -356,6 +362,11 @@ function measuredOutages(samples,outputPoints,socPoints,options) {
   function close(at,reason,gridReturnedAt = null) {
     const first = Math.max(start,from);
     const stop = Math.min(at,to);
+    if (at < from && gridReturnedAt > from && gridReturnedAt <= to) {
+      // No OFF time falls inside this hour. Keep just the transition so the
+      // adjacent hour can close its last episode without inventing seconds.
+      options.priorReturn = {last_off_at:iso(at),grid_returned_at:iso(gridReturnedAt)};
+    }
     if (stop >= first && start < to) {
       const range = {from:first,to:stop,maxGapMs,includeEndPeak:stop===at};
       const output = powerSeries(outputPoints,range);
@@ -433,7 +444,8 @@ export function computeEcoFlowAnalytics(samples, {from, to, maxGapMs = DEFAULT_E
       charging_seconds:battery.charging_seconds,
       ...socDecline(ordered,options)
     },
-    outages:measuredOutages(ordered,outputPoints,metricPoints(ordered,'battery_soc_pct'),options)
+    outages:measuredOutages(ordered,outputPoints,metricPoints(ordered,'battery_soc_pct'),options),
+    ...(options.priorReturn ? {prior_return:options.priorReturn} : {})
   };
 }
 
@@ -507,6 +519,14 @@ export function combineEcoFlowHourlyAnalytics(hours, {from,to} = {}) {
     combined.discharge.soc_coverage_seconds += value.discharge.soc_coverage_seconds;
     combined.discharge.soc_net_decline_pct = sumMeasured(combined.discharge.soc_net_decline_pct,
       value.discharge.soc_net_decline_pct);
+    const preceding = combined.outages.at(-1);
+    if (value.prior_return && previousHour?.to === hour.from && previousHour.statistics.outages.length &&
+        preceding?.end_reason === 'range_end' && preceding.last_off_at === value.prior_return.last_off_at) {
+      const returned = value.prior_return.grid_returned_at;
+      combined.outages[combined.outages.length-1] = {...preceding, end_reason:'grid_restored',
+        grid_returned_at:returned, end_at:returned};
+    }
+    if (value.outages_truncated) combined.outages_truncated = true;
     for (const [index,fragment] of value.outages.entries()) {
       const last = combined.outages.at(-1);
       const shareBoundary = index === 0 && previousHour?.to === hour.from && previousHour.statistics.outages.length > 0 &&
@@ -554,16 +574,39 @@ export function computeEcoFlowAutonomy(samples, {
   const configuredFloor = finite(reservePct) ? reservePct : field('discharge_limit_pct');
   const floor = clamp(configuredFloor ?? 0,0,100);
   const usableWh = soc == null || capacity == null ? null : Math.max(0,soc-floor)/100*capacity;
-  const rate = socDecline(ordered,{from:time-rateWindowMs,to:time,maxGapMs:staleAfterMs});
+  // Neither the slope nor an ETA may bridge a change of battery mode, an
+  // offline interval or a gap in the evidence. A new load invalidates the
+  // old estimate as well. A new measurement can immediately replace it.
+  let first = ordered.length - 1;
+  while (first > 0) {
+    const previous = ordered[first-1], current = ordered[first];
+    if (!usable(previous) || previous.battery !== latest.battery || current.at-previous.at > staleAfterMs) break;
+    first--;
+  }
+  const session = ordered.slice(first);
+  function remaining(name, seconds = false) {
+    const value = field(name);
+    if (value == null) return null;
+    const at = millis(latest.quality?.metric_times?.[name]) ?? latest.at;
+    const report = session.find(sample=>sample.at===at);
+    if (!report) return null;
+    const reference = report.metrics?.output_total_w;
+    if (session.some(sample=>sample.at>at && finite(sample.metrics?.output_total_w) &&
+        (!finite(reference) || sample.metrics.output_total_w !== reference))) return null;
+    return Math.max(0, (seconds ? value/60 : value) - (time-at)/MINUTE_MS);
+  }
+  const rate = socDecline(session,{from:time-rateWindowMs,to:time,maxGapMs:staleAfterMs});
   const watts = field('battery_power_w');
-  const reported = field('discharge_remaining_min');
+  const times = latest?.quality?.metric_times;
+  const reported = (millis(times?.discharge_remaining_s) >= millis(times?.discharge_remaining_min)
+    ? remaining('discharge_remaining_s',true) : null) ?? remaining('discharge_remaining_min');
   let estimated = null, basis = null;
   if (online && soc != null && latest.battery === 'BATTERY_DISCHARGING') {
     if (soc <= floor) {
       estimated=0;
       basis='discharge_limit';
-    } else if (reported > 0 && reported <= MAX_DEVICE_ETA_MIN &&
-        (reservePct == null || field('discharge_limit_pct') === floor)) {
+    } else if (reported != null && reported >= 0 && reported <= MAX_DEVICE_ETA_MIN &&
+        (reported === 0 || reservePct == null || field('discharge_limit_pct') === floor)) {
       estimated=reported;
       basis='station_reported';
     } else if (watts > 5 && usableWh != null) {
@@ -587,7 +630,7 @@ export function computeEcoFlowAutonomy(samples, {
     measured_at:iso(latest?.at), soc_pct:soc, load_w:load, usable_battery_wh:usableWh,
     estimated_minutes:estimated, estimate_basis:basis, reserve_pct:floor,
     capacity_basis:capacityBasis, recent_soc_pct_per_hour:rate.soc_pct_per_hour,
-    charging_eta_minutes:online && latest.battery === 'BATTERY_CHARGING' ? field('charge_remaining_min') : null,
+    charging_eta_minutes:online && latest.battery === 'BATTERY_CHARGING' ? remaining('charge_remaining_min') : null,
     planned_restoration_at:iso(planned), required_minutes:required, projected_soc_pct:projected,
     margin_minutes:margin, deficit_minutes:margin == null ? null : Math.max(0,-margin),
     surplus_minutes:margin == null ? null : Math.max(0,margin),

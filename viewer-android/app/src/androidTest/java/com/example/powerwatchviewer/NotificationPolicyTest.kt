@@ -47,6 +47,9 @@ class NotificationPolicyTest {
     @Test fun actualStateRefreshReplacesTheLocalQueueWithoutTreatingPlanAsSensor() {
         val c=InstrumentationRegistry.getInstrumentation().targetContext;val now=System.currentTimeMillis()
         try{val repo=localFixture(c,now+7200000,now+14400000);LocalReminders.rebuild(c);assertEquals(listOf("hour-start"),LocalReminders.pending(c).map{it.kind})
+            repo.save("/v1/status",testSensor("POWER_OFF"));LocalReminders.rebuild(c)
+            assertTrue("A future outage cannot explain a current loss of power",LocalReminders.pending(c).isEmpty())
+            localFixture(c,now-60000,now+14400000)
             repo.save("/v1/status",testSensor("POWER_OFF"));LocalReminders.rebuild(c);assertEquals(setOf("hour-end","soon-end"),LocalReminders.pending(c).map{it.kind}.toSet())
             repo.save("/v1/status",testSensor("POWER_OFF",now-16*60000));LocalReminders.rebuild(c);assertTrue(LocalReminders.pending(c).isEmpty())
         }finally{clearLocalFixture(c)}

@@ -16,7 +16,8 @@ internal data class DeliveryResult(
     val acknowledgedIds: Set<String>,
     val morePending: Boolean,
     val message: String? = null,
-    val retryAtElapsed: Long? = null
+    val retryAtElapsed: Long? = null,
+    val rejectedIds: Set<String> = emptySet()
 )
 
 /**
@@ -34,6 +35,8 @@ internal class SensorDelivery(
 ) {
     private val context = context.applicationContext
     private val preferences = Settings.prefs(this.context)
+    private var retryOrigin: String? = null
+    private val serverRetryKey get() = "server_retry_until_${checkNotNull(retryOrigin)}"
     private var failures = 0
     private var nextRetryElapsed = 0L
     private var serverRetryElapsed = 0L
@@ -42,16 +45,38 @@ internal class SensorDelivery(
     // Serializes delivery across overlapping service instances during a stop/start.
     fun flush(force: Boolean = false): DeliveryResult = synchronized(deliveryLock) {
         val acknowledged = linkedSetOf<String>()
+        val rejected = linkedSetOf<String>()
         var waiting = false
         fun result(outcome: DeliveryOutcome, message: String? = null, retry: Long? = null) =
-            DeliveryResult(outcome, acknowledged, waiting, message, retry)
+            DeliveryResult(outcome, acknowledged, waiting, message, retry, rejected)
 
         try {
-            if (!canContinue()) return@synchronized result(DeliveryOutcome.EMPTY)
+            val role = Settings.gridSensingState(context)
+            if (!canContinue() || !role.first) return@synchronized result(DeliveryOutcome.EMPTY)
             waiting = outbox.hasPending()
             if (!waiting) return@synchronized result(DeliveryOutcome.EMPTY)
+            val config = Settings.connection(context)
+            if (config == null) {
+                val message = "Налаштуй підключення до сервера. Записи залишаються в черзі."
+                record("configuration", message)
+                return@synchronized result(DeliveryOutcome.FAILED, message)
+            }
+            val origin = config.origin
+            if (retryOrigin != origin) {
+                retryOrigin = origin
+                failures = 0
+                nextRetryElapsed = 0
+                serverRetryElapsed = 0
+                storedServerRetryUntil = 0
+            }
+            outbox.bindUnassigned(origin)
+            if (!outbox.hasPending(origin)) {
+                val message = "У черзі залишилися записи іншого сервера."
+                record("configuration", message)
+                return@synchronized result(DeliveryOutcome.DEFERRED, message)
+            }
             val elapsed = SystemClock.elapsedRealtime()
-            val serverRetryUntil = preferences.getLong(SERVER_RETRY_UNTIL, 0L)
+            val serverRetryUntil = preferences.getLong(serverRetryKey, preferences.getLong("server_retry_until", 0L))
             if (serverRetryUntil != storedServerRetryUntil) {
                 val remaining = (serverRetryUntil - System.currentTimeMillis()).coerceIn(0L, MAX_SERVER_RETRY_MILLIS)
                 serverRetryElapsed = elapsed + remaining
@@ -61,7 +86,7 @@ internal class SensorDelivery(
             if (elapsed < retry) {
                 return@synchronized result(
                     DeliveryOutcome.DEFERRED,
-                    "Відправка відкладена. Записи залишаються в черзі.",
+                    "Надсилання відкладено. Записи залишаються в черзі.",
                     retry
                 )
             }
@@ -72,49 +97,74 @@ internal class SensorDelivery(
                 return@synchronized result(DeliveryOutcome.OFFLINE, message)
             }
 
-            val config = Settings.connection(context)
-            if (config == null) {
-                val message = "Потрібно налаштувати підключення до сервера. Записи залишаються в черзі."
-                record("configuration", message)
-                return@synchronized result(DeliveryOutcome.FAILED, message)
-            }
-
-            repeat(MAX_BATCHES_PER_DRAIN) { batchIndex ->
-                if (!canContinue() || Settings.connection(context) != config) {
-                    return@synchronized result(DeliveryOutcome.DEFERRED, "Записи залишаються в черзі.")
-                }
-                val batch = outbox.read(BATCH_SIZE)
-                waiting = batch.isNotEmpty()
-                if (!waiting) return@synchronized result(
+            var attempts = 0
+            repeat(MAX_BATCHES_PER_DRAIN) {
+                val batch = outbox.read(BATCH_SIZE, origin)
+                if (batch.isEmpty()) return@synchronized result(
                     if (acknowledged.isEmpty()) DeliveryOutcome.EMPTY else DeliveryOutcome.SENT
                 )
-                val events = JSONArray()
-                for (item in batch) events.put(JSONObject(item.payload))
-                val payload = JSONObject().put("events", events).toString()
-                preferences.edit().putString("last_attempt", Instant.now().toString()).apply()
-                val response = post(config, payload)
-                if (response.status !in 200..299 || response.accepted != batch.size) {
-                    val message = if (response.status in 200..299) {
-                        "Сервер не підтвердив весь пакет. Записи залишаються в черзі."
-                    } else {
-                        SensorTransport.httpMessage(response.status)
+                val parts = ArrayDeque<List<PendingEvent>>()
+                parts.add(batch)
+                while (parts.isNotEmpty()) {
+                    val part = parts.removeFirst()
+                    val events = JSONArray()
+                    val valid = part.filter { event ->
+                        val json = runCatching { JSONObject(event.payload) }.getOrNull()
+                        if (json == null || json.opt("event_id") != event.id) {
+                            outbox.quarantine(event, "invalid_local_payload")
+                            rejected += event.id
+                            false
+                        } else {
+                            events.put(json)
+                            true
+                        }
                     }
-                    val retryAt = backoff(response)
-                    record("http", message, response.status)
-                    return@synchronized result(DeliveryOutcome.FAILED, message, retryAt)
+                    if (valid.isEmpty()) continue
+                    if (++attempts > MAX_ATTEMPTS) {
+                        return@synchronized result(DeliveryOutcome.DEFERRED, "Продовжимо надсилання за хвилину.",
+                            SystemClock.elapsedRealtime() + 60_000L)
+                    }
+                    val payload = JSONObject().put("events", events).toString()
+                    // Recheck after the database read and serialization, including pause → resume.
+                    if (Settings.connection(context) != config || !canContinue() ||
+                        Settings.gridSensingState(context) != role) {
+                        return@synchronized result(DeliveryOutcome.DEFERRED, "Записи залишаються в черзі.")
+                    }
+                    preferences.edit().putString("last_attempt", Instant.now().toString()).apply()
+                    val response = post(config, payload)
+                    if (response.rejectsEvents()) {
+                        if (valid.size == 1) {
+                            val event = valid.single()
+                            outbox.quarantine(event, checkNotNull(response.error))
+                            rejected += event.id
+                        } else {
+                            val half = valid.size / 2
+                            parts.addFirst(valid.subList(half, valid.size))
+                            parts.addFirst(valid.subList(0, half))
+                        }
+                        continue
+                    }
+                    if (response.status !in 200..299 || response.accepted != valid.size) {
+                        val message = if (response.status in 200..299) {
+                            "Сервер не підтвердив увесь пакет. Записи залишаються в черзі."
+                        } else SensorTransport.httpMessage(response.status)
+                        val retryAt = backoff(response)
+                        record("http", message, response.status)
+                        return@synchronized result(DeliveryOutcome.FAILED, message, retryAt)
+                    }
+                    outbox.remove(valid)
+                    acknowledged.addAll(valid.map(PendingEvent::id))
+                    failures = 0
+                    nextRetryElapsed = 0L
+                    serverRetryElapsed = 0L
+                    storedServerRetryUntil = 0L
+                    record("sent", "Підтверджено записів: ${acknowledged.size}.",
+                        response.status, Instant.now().toString())
                 }
-                outbox.remove(batch)
-                acknowledged.addAll(batch.map { event -> event.id })
-                failures = 0
-                nextRetryElapsed = 0L
-                serverRetryElapsed = 0L
-                storedServerRetryUntil = 0L
-                val message = "Сервер підтвердив записи: ${acknowledged.size}."
-                record("sent", message, response.status, Instant.now().toString())
-                waiting = outbox.hasPending()
-                if (!waiting || batchIndex == MAX_BATCHES_PER_DRAIN - 1) {
-                    return@synchronized result(DeliveryOutcome.SENT, message)
-                }
+                waiting = outbox.hasPending(origin)
+                if (!waiting) return@synchronized result(
+                    if (acknowledged.isEmpty()) DeliveryOutcome.FAILED else DeliveryOutcome.SENT
+                )
             }
             result(DeliveryOutcome.SENT)
         } catch (error: Exception) {
@@ -125,11 +175,13 @@ internal class SensorDelivery(
     }
 
     private fun record(code: String, message: String, status: Int? = null, sentAt: String? = null) {
+        if (SensorConfig.originOf(Settings.url(context)) != retryOrigin) return
         val edit = preferences.edit()
             .putString("report", message)
             .putString("last_delivery_code", code)
         if (status == null) edit.remove("last_http_status") else edit.putInt("last_http_status", status)
-        if (sentAt != null) edit.putString("last_sent", sentAt).remove(SERVER_RETRY_UNTIL)
+        if (sentAt != null) edit.putString("last_sent", sentAt).remove(serverRetryKey)
+            .remove("server_retry_until")
         edit.apply()
     }
 
@@ -138,11 +190,12 @@ internal class SensorDelivery(
         failures = (failures + 1).coerceAtMost(6)
         val delay = minOf(900_000L, 15_000L * (1L shl (failures - 1))) + Random.nextLong(0L, 5_001L)
         nextRetryElapsed = elapsed + delay
-        if (reply != null && (reply.status == 429 || reply.status == 503 && reply.retryAfterMillis != null)) {
-            val serverDelay = (reply.retryAfterMillis ?: 60_000L).coerceIn(1_000L, MAX_SERVER_RETRY_MILLIS)
+        if (reply != null && (reply.status == 429 || reply.status == 410 && reply.error == "sensor_retired" ||
+                    reply.status == 503 && reply.retryAfterMillis != null)) {
+            val serverDelay = (reply.retryAfterMillis ?: if (reply.status == 410) MAX_SERVER_RETRY_MILLIS else 60_000L).coerceIn(1_000L, MAX_SERVER_RETRY_MILLIS)
             serverRetryElapsed = elapsed + serverDelay
             storedServerRetryUntil = System.currentTimeMillis() + serverDelay
-            preferences.edit().putLong(SERVER_RETRY_UNTIL, storedServerRetryUntil).apply()
+            preferences.edit().putLong(serverRetryKey, storedServerRetryUntil).remove("server_retry_until").apply()
         }
         return maxOf(nextRetryElapsed, serverRetryElapsed)
     }
@@ -150,8 +203,11 @@ internal class SensorDelivery(
     private companion object {
         const val BATCH_SIZE = 50
         const val MAX_BATCHES_PER_DRAIN = 4
-        const val SERVER_RETRY_UNTIL = "server_retry_until"
+        const val MAX_ATTEMPTS = 16
         const val MAX_SERVER_RETRY_MILLIS = 86_400_000L
         val deliveryLock = Any()
     }
 }
+
+internal fun SensorReply.rejectsEvents(): Boolean =
+    status == 422 && error == "invalid_events" || status == 409 && error == "event_id_conflict"

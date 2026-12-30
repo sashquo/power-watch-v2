@@ -33,8 +33,8 @@ internal fun sensorReading(context: Context): SensorReading? {
     return SensorReading(plugged, (level.toLong() * 100 / scale).toInt())
 }
 
-internal fun newSensorEvent(deviceId: String, kind: String, reading: SensorReading, wallTime: Long): PendingEvent {
-    val id = UUID.randomUUID().toString()
+internal fun newSensorEvent(deviceId: String, kind: String, reading: SensorReading, wallTime: Long,
+                            id: String = UUID.randomUUID().toString()): PendingEvent {
     val body = JSONObject()
         .put("event_id", id)
         .put("device_id", deviceId)

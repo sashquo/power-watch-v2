@@ -12,6 +12,13 @@ import java.time.Instant
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 
+internal data class RelayDrain(
+    val message: String?,
+    val acknowledgedIds: Set<String> = emptySet(),
+    val morePending: Boolean = false,
+    val retry: Boolean = false
+)
+
 /** Separate delivery for station measurements. This channel never writes grid events. */
 internal class EcoFlowRelay(
     context: Context,
@@ -20,53 +27,81 @@ internal class EcoFlowRelay(
     private val context = context.applicationContext
     private val queue = EcoFlowQueue(this.context)
 
-    fun enqueue(percent: Int, observedAtMillis: Long): Boolean {
-        require(percent in 0..100) { "Некоректний заряд EcoFlow." }
-        val activeSource = activeSource(context) ?: return false
+    fun enqueue(percent: Int, observedAtMillis: Long): Boolean =
+        enqueueFor(activeSource(context), percent, observedAtMillis) != null
+
+    private fun enqueueFor(source: String?, percent: Int, observedAtMillis: Long): String? {
+        require(percent in 0..100)
+        source ?: return null
         val now = System.currentTimeMillis()
-        require(observedAtMillis in (now - RETENTION_MS)..now) { "Некоректний час вимірювання EcoFlow." }
-        queue.add(activeSource, percent, observedAtMillis, now)
-        return true
+        require(observedAtMillis in (now - RETENTION_MS)..now)
+        return queue.add(source, percent, observedAtMillis, now)
     }
 
-    fun enqueueAndFlush(percent: Int, observedAtMillis: Long): String {
-        if (!enqueue(percent, observedAtMillis)) return "Додай ключ надсилання EcoFlow."
-        return flush() ?: "Замір EcoFlow збережено в черзі."
+    fun enqueueAndFlush(source: String?, percent: Int, observedAtMillis: Long): String {
+        val id = enqueueFor(source, percent, observedAtMillis)
+            ?: return "Підтвердь джерело і ключ EcoFlow."
+        if (source != activeSource(context)) return "Замір збережено для попереднього джерела."
+        val result = drain { EcoFlowUploadJob.allowed(context) }
+        if (result.retry && !EcoFlowUploadJob.schedule(context)) {
+            return "Замір збережено. Не вдалося запланувати повтор."
+        }
+        return when {
+            id in result.acknowledgedIds -> "Сервер підтвердив новий замір EcoFlow."
+            result.morePending -> result.message ?: QUEUED
+            else -> "Немає підтвердження нового заміру EcoFlow."
+        }
     }
 
-    fun flush(): String? = synchronized(deliveryLock) {
-        val config = currentConfig(context) ?: return@synchronized null
-        val now = System.currentTimeMillis()
-        val rows = queue.pending(config.source, now)
-        if (rows.isEmpty()) return@synchronized null
-        val retryAt = preferences(context).getLong("retry_${config.source}", 0)
-        if (retryAt > now && retryAt - now <= MAX_RETRY_MS) {
-            return@synchronized "Замір EcoFlow в черзі. Очікуємо повторного надсилання."
+    fun flush(): String? = drain { EcoFlowUploadJob.allowed(context) }.message
+
+    fun drain(canContinue: () -> Boolean = { true }): RelayDrain = synchronized(deliveryLock) {
+        val config = currentConfig(context) ?: return@synchronized RelayDrain(null)
+        val acknowledged = linkedSetOf<String>()
+        val key = "retry_${config.source}"
+        val prefs = preferences(context)
+        fun waiting(message: String, retry: Boolean = true) = RelayDrain(message, acknowledged, true, retry)
+        repeat(3) {
+            val now = System.currentTimeMillis()
+            val rows = queue.pending(config.source, now)
+            if (rows.isEmpty()) {
+                val message = if (acknowledged.isEmpty()) null else "Сервер підтвердив заміри EcoFlow."
+                return@synchronized RelayDrain(message, acknowledged)
+            }
+            if ((prefs.getLong(key, 0) - now) in 1L..MAX_RETRY_MS) return@synchronized waiting(QUEUED)
+            if (!canContinue() || activeSource(context) != config.source) return@synchronized waiting(QUEUED, false)
+            val reply = try {
+                send(config.token, relayPayload(config.source, rows))
+            } catch (_: IOException) {
+                return@synchronized waiting("Сервер EcoFlow недоступний. Заміри в черзі.")
+            }
+            if (reply.status in 200..299 && reply.accepted == rows.size) {
+                queue.remove(rows)
+                acknowledged.addAll(rows.map { it.id })
+                prefs.edit().remove(key).apply()
+                if (rows.size < BATCH_SIZE) {
+                    return@synchronized RelayDrain("Сервер підтвердив заміри EcoFlow.", acknowledged)
+                }
+            } else {
+                if (reply.status == 429 || reply.status == 503) {
+                    val delay = (reply.retryAfterMillis ?: 60_000L).coerceIn(1_000L, MAX_RETRY_MS)
+                    prefs.edit().putLong(key, System.currentTimeMillis() + delay).apply()
+                }
+                return@synchronized when (reply.status) {
+                    401, 403 -> waiting("Сервер не прийняв ключ EcoFlow. Перевір налаштування.", false)
+                    429 -> waiting("Сервер обмежив частоту. Заміри EcoFlow в черзі.")
+                    else -> waiting("Сервер не підтвердив заміри EcoFlow (HTTP ${reply.status}).")
+                }
+            }
         }
-        val reply = try {
-            send(config.token, relayPayload(config.source, rows))
-        } catch (_: IOException) {
-            return@synchronized "EcoFlow: сервер недоступний, записи лишаються в черзі."
-        }
-        if (reply.status in 200..299 && reply.accepted == rows.size) {
-            queue.remove(rows)
-            preferences(context).edit().remove("retry_${config.source}").apply()
-            return@synchronized "Сервер підтвердив заміри EcoFlow."
-        }
-        if (reply.status == 429 || reply.status == 503) {
-            val delay = reply.retryAfterMillis ?: 60_000L
-            preferences(context).edit().putLong("retry_${config.source}", System.currentTimeMillis() + delay).apply()
-        }
-        when (reply.status) {
-            401, 403 -> "Сервер не прийняв ключ EcoFlow. Перевір налаштування."
-            429 -> "Сервер обмежив частоту. Заміри EcoFlow в черзі."
-            else -> "Сервер не підтвердив заміри EcoFlow (HTTP ${reply.status})."
-        }
+        if (queue.pending(config.source, System.currentTimeMillis()).isNotEmpty()) waiting(QUEUED)
+        else RelayDrain("Сервер підтвердив заміри EcoFlow.", acknowledged)
     }
 
     override fun close() = queue.close()
 
     companion object {
+        private const val QUEUED = "Замір EcoFlow у черзі. Очікуємо повторного надсилання."
         private const val DEFAULT_SOURCE = "home-ups"
         private const val ENDPOINT =
             "https://power-watch-ecoflow-relay.power-watch-worker.workers.dev/internal/ecoflow/relay"
@@ -80,8 +115,10 @@ internal class EcoFlowRelay(
 
         fun configured(context: Context): Boolean = activeSource(context) != null
 
-        fun configure(context: Context, sourceId: String, token: String) {
+        fun configure(context: Context, sourceId: String, token: String,
+                      selection: Long = selectionRevision(context)) {
             synchronized(configLock) {
+                check(selection == selectionRevision(context))
                 val source = sourceId.trim()
                 require(sourcePattern.matches(source)) { "Вкажи коректне джерело EcoFlow, наприклад home-ups." }
                 val vault = Vault(context)
@@ -93,15 +130,21 @@ internal class EcoFlowRelay(
                 vault.put(vaultKey(source), key)
                 check(vault.get(vaultKey(source)) == key) { "Не вдалося зберегти ключ EcoFlow." }
                 check(preferences(context).edit().putString("source_id", source)
-                    .remove("retry_$source").commit()) { "Не вдалося зберегти джерело EcoFlow." }
+                    .putLong("selection", selection).commit()) { "Не вдалося зберегти джерело EcoFlow." }
             }
         }
 
         private fun preferences(context: Context) =
             context.getSharedPreferences("ecoflow_relay_private", Context.MODE_PRIVATE)
 
-        private fun activeSource(context: Context): String? =
-            preferences(context).getString("source_id", null)?.takeIf(sourcePattern::matches)
+        fun selectionRevision(context: Context): Long =
+            Settings.prefs(context).getLong(EcoFlowMonitorService.SELECTION, 0L)
+
+        fun activeSource(context: Context): String? {
+            val prefs = preferences(context)
+            if (prefs.getLong("selection", 0L) != selectionRevision(context)) return null
+            return prefs.getString("source_id", null)?.takeIf(sourcePattern::matches)
+        }
 
         private fun vaultKey(source: String) = "ecoflow_relay_$source"
 
@@ -185,13 +228,14 @@ private class EcoFlowQueue(context: Context) : SQLiteOpenHelper(context, "ecoflo
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
-    fun add(source: String, percent: Int, observedAt: Long, now: Long) {
+    fun add(source: String, percent: Int, observedAt: Long, now: Long): String {
+        val id = UUID.randomUUID().toString()
         val db = writableDatabase
         db.beginTransaction()
         try {
             prune(db, now)
             db.insertOrThrow("samples", null, ContentValues().apply {
-                put("id", UUID.randomUUID().toString())
+                put("id", id)
                 put("source", source)
                 put("percent", percent)
                 put("observed_at", observedAt)
@@ -202,6 +246,7 @@ private class EcoFlowQueue(context: Context) : SQLiteOpenHelper(context, "ecoflo
                 )
             """.trimIndent())
             db.setTransactionSuccessful()
+            return id
         } finally {
             db.endTransaction()
         }

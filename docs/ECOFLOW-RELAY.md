@@ -1,6 +1,6 @@
 # EcoFlow DELTA 3 Max Plus через власне джерело
 
-У режимі `relay` Power Watch приймає телеметрію **DELTA 3 Max Plus** від джерела, яким керує власник. Ключі EcoFlow Developer API не потрібні. Worker зберігає телеметрію цієї моделі під `device_id: "delta-3-max-plus"` з окремим походженням `relay`. Інтеграція працює в тіньовому режимі, паралельно з Android Sensor. EcoFlow не змінює історію відключень і сповіщення Sensor. Android-інтерфейс для цієї телеметрії ще не реалізовано.
+У режимі `relay` Power Watch приймає телеметрію **DELTA 3 Max Plus** від джерела, яким керує власник. Ключі EcoFlow Developer API не потрібні. Worker зберігає телеметрію цієї моделі під `device_id: "delta-3-max-plus"` з окремим походженням `relay`. Основний Worker може читати хвилинні звіти для історії мережі й сповіщень за окремим прапорцем `ECOFLOW_GRID_PRIMARY`. [Маршрути Studio та джерело для АВР](V17_API.md) описують права й дані Viewer.
 
 ## Як отримати вимірювання
 
@@ -27,7 +27,9 @@ EcoFlow позначає USB HID на порту **USB‑C 140 Вт** модел
 
 ## Налаштування
 
-Для локальної перевірки використовуйте окрему директорію D1 для `wrangler dev`, міграції `0001`–`0010` і тестовий `.dev.vars`. Конфігурація `server/wrangler.ecoflow-relay.toml` розгортає окремий Worker із власною D1. У нього окрема сесія Viewer, видана чинним механізмом pairing. В ізольованій D1 немає production-графіка, тому прогноз до планового повернення доступний лише за наявності актуального плану потрібної групи. [Локальна D1](https://developers.cloudflare.com/d1/best-practices/local-development/), [Секрети Cloudflare](https://developers.cloudflare.com/workers/configuration/secrets/)
+Дотримуйтеся [порядку міграції і заміни джерела](ECOFLOW.md#міграція-і-заміна-джерела). Для relay використовуйте окрему базу. 0011 містить слот live, 0012 прив’язує базу до джерела та правил. Переконайтеся, що під час першого запису після оновлення збережено попередні `ECOFLOW_RELAY_SOURCE_ID` і `ECOFLOW_AC_IS_GRID`. Після заміни установки або правил потрібна нова база.
+
+Для локальної перевірки використовуйте окрему директорію D1 для `wrangler dev`, усі послідовні міграції з `server/migrations` і тестовий `.dev.vars`. Конфігурація `server/wrangler.ecoflow-relay.toml` розгортає окремий Worker із власною D1. У нього окрема сесія Viewer, видана чинним механізмом pairing. В ізольованій D1 немає production-графіка, тому прогноз до планового повернення доступний лише за наявності актуального плану потрібної групи. [Локальна D1](https://developers.cloudflare.com/d1/best-practices/local-development/), [Секрети Cloudflare](https://developers.cloudflare.com/workers/configuration/secrets/)
 
 ### Worker
 
@@ -116,7 +118,7 @@ EcoFlow позначає USB HID на порту **USB‑C 140 Вт** модел
 | --- | --- | --- |
 | Міська мережа | `grid_present` | Явне `true` або `false` від перевіреного джерела |
 | Заряд і стан батареї | `battery_soc_pct`, `battery_health_pct`, `battery_direction`, `battery_temperature_c`, `battery_cycle_count` | %, % SOH, 0 — спокій, 1 — розряд, 2 — заряд, °C, цикли |
-| Місткість і час | `full_capacity_wh`, `battery_remaining_wh`, `discharge_remaining_min`, `charge_remaining_min` | Wh, Wh, хв, хв |
+| Місткість і час | `full_capacity_wh`, `battery_remaining_wh`, `discharge_remaining_min`, `charge_remaining_min`, `discharge_remaining_s` | Wh, Wh, хв, хв, с. NUT передає `battery.runtime` у секундах від 0 до 604800. HID на ASUS передає хвилини |
 | Потужність і навантаження | `input_total_w`, `output_total_w`, `ac_input_w`, `ac_output_w`, `dc_output_w`, `usb_output_w`, `solar_or_car_input_w`, `pv_1_input_w`, `pv_2_input_w`, `load_pct` | W, `load_pct` у % |
 | Батарейне коло | `battery_power_w`, `battery_voltage_v`, `battery_current_a` | W, V, A. У потужності батареї плюс означає розряд, мінус — заряд. У NUT струм залишено зі знаком джерела |
 | Електричні вимірювання AC | `ac_input_voltage_v`, `ac_input_current_a`, `ac_input_frequency_hz`, `ac_output_voltage_v`, `ac_output_current_a`, `ac_output_frequency_hz` | V, A, Hz, V, A, Hz |
@@ -128,9 +130,11 @@ EcoFlow позначає USB HID на порту **USB‑C 140 Вт** модел
 
 ## Читання у Viewer
 
+Службові поля в `extra` та невідомі метрики без явного статусу не підтверджують доступність станції. Черга NUT поміщає записи з майбутнім часом у карантин `nut_clock_invalid`. Після звірки годинника перевірте їх окремо. HTTP 401, 429 чи 503 залишають записи на повторну доставку. Стару чергу з непідтвердженим одержувачем зберігайте окремо.
+
 Після підключення чинною Viewer-сесією використовуйте `Authorization: Bearer <viewer-session>`. API зберігає структуру [основних EcoFlow GET-методів](ECOFLOW.md#контракти-viewer). У спільній частині відповіді relay має `provider: "relay"` та `device_id: "delta-3-max-plus"`. Джерело й час окремих вимірювань доступні в `state.quality`. Для relay значення `field_mapping_evidence` дорівнює `relay_contract_device_unverified`.
 
-| GET `/v1/ecoflow/…` | Для майбутнього інтерфейсу |
+| GET `/v1/ecoflow/…` | Призначення |
 | --- | --- |
 | `status` | Відобразити останнє спостереження, доступність станції, мережу і напрям роботи батареї |
 | `telemetry` | Відобразити окремі показники й позначити їхню свіжість |

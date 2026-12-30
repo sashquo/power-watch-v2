@@ -1,11 +1,12 @@
-import { kyivMinuteToUtc, kyivDate,mergeIntervals } from './schedule.js';
+import {GRID_ID,selectedDevice} from './grid.js';
+import { archivedPlan,kyivMinuteToUtc, kyivDate,mergeIntervals } from './schedule.js';
 export {mergeIntervals} from './schedule.js';
 import {comparePlan} from './comparison.js';
-import {defaultGroup,groupRevisionsForRange,groupSnapshot,matchesScheduleGroup} from './locations.js';
+import {defaultGroup,groupRevisionQuery,groupSnapshot,matchesScheduleGroup} from './locations.js';
 export const OBSERVATION_WINDOW = 15 * 60_000;
 export const iso = ms => new Date(ms).toISOString();
 export function validDate(value) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value ?? '') && !Number.isNaN(Date.parse(value)) && iso(Date.parse(value)).slice(0,10) === value;
+  return typeof value==='string' && value>='1900-01-01' && value<'9999-01-01' && /^\d{4}-\d{2}-\d{2}$/.test(value ?? '') && !Number.isNaN(Date.parse(value)) && iso(Date.parse(value)).slice(0,10) === value;
 }
 export function nextDate(date, days = 1) { return iso(Date.parse(date) + days * 86400_000).slice(0,10); }
 export function dayBounds(date) {
@@ -33,7 +34,7 @@ export function deriveTimeline(events, start, end, now = Date.now()) {
     const a=Date.parse(rows[i].observed_at), b=Date.parse(rows[i+1].observed_at);
     if (b <= start || a >= end || b <= a) continue;
     add(cursor,a,'UNKNOWN');
-    const reliable = !conflicts.has(rows[i].observed_at) && !conflicts.has(rows[i+1].observed_at) && b-a <= OBSERVATION_WINDOW && rows[i+1].kind !== 'startup' &&
+    const reliable = rows[i].state!=='UNKNOWN' && rows[i+1].state!=='UNKNOWN' && !conflicts.has(rows[i].observed_at) && !conflicts.has(rows[i+1].observed_at) && b-a <= (rows[i].device_id===GRID_ID?90000:OBSERVATION_WINDOW) && rows[i+1].kind !== 'startup' &&
       (rows[i].state === rows[i+1].state || rows[i+1].kind === 'transition');
     add(a,b,reliable ? rows[i].state : 'UNKNOWN',reliable ? 'inferred' : 'unknown');
     cursor=Math.max(cursor,b);
@@ -67,29 +68,39 @@ function dayEvents(events,start,end) {
 }
 export async function loadRange(env,from,to,deviceId) {
   const [start]=dayBounds(from),[,end]=dayBounds(to);
-  const observations=env.DB.prepare(`SELECT * FROM events WHERE device_id=?
+  const chosen=selectedDevice(env);
+  const group=defaultGroup(env);
+  const mapped=!!deviceId&&(deviceId!==GRID_ID||chosen===GRID_ID)&&!!group&&(!env.SCHEDULE_CONTEXT||env.SCHEDULE_CONTEXT.group===group)&&
+    (chosen?deviceId===chosen:!!await env.DB.prepare(`SELECT 1 FROM device_state WHERE device_id=?
+      AND NOT EXISTS(SELECT 1 FROM device_state WHERE device_id NOT IN (?,?))`).bind(deviceId,deviceId,GRID_ID).first());
+  const observations=env.DB.prepare(`SELECT e.event_id,e.device_id,e.observed_at,e.kind,
+      CASE WHEN c.event_id IS NULL THEN e.state ELSE 'UNKNOWN' END AS state
+    FROM events e LEFT JOIN grid_conflicts c USING(event_id) WHERE device_id=?
     AND observed_at>=coalesce((SELECT max(observed_at) FROM events WHERE device_id=? AND observed_at<?),?)
     AND observed_at<=coalesce((SELECT min(observed_at) FROM events WHERE device_id=? AND observed_at>=?),?)
     ORDER BY observed_at,event_id`).bind(deviceId,deviceId,iso(start),iso(start),deviceId,iso(end),iso(end)).all();
   if(env.SCHEDULE_CONTEXT) {
     const [events,plan]=await Promise.all([observations,groupSnapshot(env,env.SCHEDULE_CONTEXT.group,from,to)]);
-    return {events:events.results,...plan};
+    return {mapped,events:events.results,...plan};
   }
-  const group=defaultGroup(env);
-  const [events,meta,days,slots,revisions]=await Promise.all([
+  const [events,[m,days,slots,history]]=await Promise.all([
     observations,
-    env.DB.prepare('SELECT * FROM schedule_meta WHERE singleton=1').first(),
-    env.DB.prepare('SELECT * FROM schedule_days WHERE date_local>=? AND date_local<=?').bind(from,to).all(),
-    env.DB.prepare('SELECT * FROM schedule_slots WHERE date_local>=? AND date_local<=? ORDER BY start_utc').bind(from,to).all(),
-    group?groupRevisionsForRange(env,group,from,to):env.DB.prepare(`WITH ranked AS (
+    env.DB.batch([
+      env.DB.prepare('SELECT * FROM schedule_meta WHERE singleton=1'),
+      env.DB.prepare('SELECT * FROM schedule_days WHERE date_local>=? AND date_local<=?').bind(from,to),
+      env.DB.prepare('SELECT * FROM schedule_slots WHERE date_local>=? AND date_local<=? ORDER BY start_utc').bind(from,to),
+      group?groupRevisionQuery(env,group,from,to):env.DB.prepare(`WITH ranked AS (
       SELECT r.*,json_extract(j.value,'$.date_local') AS date_local,
         ROW_NUMBER() OVER(PARTITION BY json_extract(j.value,'$.date_local') ORDER BY r.fetched_at DESC,r.rowid DESC) AS rank
-      FROM schedule_revisions r,json_each(r.days_json) j
-      WHERE json_extract(j.value,'$.date_local')>=? AND json_extract(j.value,'$.date_local')<=?)
-      SELECT * FROM ranked WHERE rank=1`).bind(from,to).all().then(result=>result.results)
+      FROM schedule_revisions r,json_each(CASE WHEN json_valid(r.days_json) THEN r.days_json END) j
+      WHERE CASE WHEN j.type='object' THEN json_extract(j.value,'$.date_local') END BETWEEN ? AND ?)
+      SELECT * FROM ranked WHERE rank=1`).bind(from,to)
+    ])
   ]);
-  if(!matchesScheduleGroup(meta,group))return {events:events.results,...await groupSnapshot(env,group,from,to)};
-  return {events:events.results,meta,days:days.results,slots:slots.results,revisions};
+  const revisions=history.results;
+  const meta=m.results[0];
+  if(!matchesScheduleGroup(meta,group))return {mapped,events:events.results,...await groupSnapshot(env,group,from,to)};
+  return {mapped,events:events.results,meta,days:days.results,slots:slots.results,revisions};
 }
 export async function loadTimeline(env,date,deviceId,now=Date.now(),snapshot=null) {
   snapshot??=await loadRange(env,date,date,deviceId);
@@ -99,25 +110,27 @@ export async function loadTimeline(env,date,deviceId,now=Date.now(),snapshot=nul
   const {meta}=snapshot;
   const archive=snapshot.revisions.find(r=>r.date_local===date);
   // Historical plans are read from immutable revisions, rather than silently disappearing on next poll.
-  const saved=days?null:archive;
-  const day=days??(saved&&JSON.parse(saved.days_json).find(d=>d.date_local===date));
-  const slots=(saved?JSON.parse(saved.slots_json):snapshot.slots).filter(s=>s.date_local===date);
+  const history=days?null:archivedPlan(archive);
+  const saved=history?archive:null;
+  const day=days??history?.days.find(d=>d.date_local===date);
+  const slots=(history?.slots??snapshot.slots).filter(s=>s.date_local===date);
   const age=now-Date.parse(meta?.fetched_at);
-  const fresh=!!meta&&!meta.last_error&&age>=0&&age<30*60_000;
+  const fresh=date>=kyivDate(iso(now))&&!!days&&!!meta&&!meta.last_error&&age>=0&&age<30*60_000;
   const scheduleState=!day?'UNAVAILABLE':date<kyivDate(iso(now))?'HISTORICAL':!fresh?'STALE':day.status;
   const planned=mergeIntervals(slots);
   const segments=deriveTimeline(rows,start,end,now);
   const usablePlan=['ScheduleApplies','NoOutages'].includes(day?.status);
   const changedAt=archive?.fetched_at??null;
   const basis=!usablePlan?'none':date<kyivDate(iso(now))?'archived':fresh?'current':'saved';
-  const m=metrics(segments,usablePlan?planned:[],now);
-  if(!usablePlan){m.planned_overlap_minutes=null;m.unplanned_observed_minutes=null;}
+  const comparable=usablePlan&&snapshot.mapped===true;
+  const m=metrics(segments,comparable?planned:[],now);
+  if(!comparable){m.planned_overlap_minutes=null;m.unplanned_observed_minutes=null;}
   return {api_version:1,date_local:date,timezone:'Europe/Kyiv',device_id:deviceId,start:iso(start),end:iso(end),
     measured_until:iso(Math.min(now,end)),segments,planned, schedule_state:scheduleState,day_status:day?.status??null,
     schedule_fetched_at:saved?.fetched_at??meta?.fetched_at??null,
-    schedule_checked_at:date<kyivDate(iso(now))?(saved?.fetched_at??meta?.fetched_at??null):(meta?.fetched_at??null),
-    schedule_changed_at:changedAt??null,source_updated_at:meta?.source_updated_at??null,schedule_verified:fresh,plan_basis:basis,
-    comparison:comparePlan(rows,segments,usablePlan?planned:[],now,basis),
+    schedule_checked_at:saved?.fetched_at??meta?.fetched_at??null,
+    schedule_changed_at:changedAt??null,source_updated_at:saved?null:meta?.source_updated_at??null,schedule_verified:fresh,plan_basis:basis,
+    comparison:comparePlan(rows,segments,comparable?planned:[],now,comparable?basis:'none'),
     revision:archive?.id??meta?.revision??null,...m,
     planned_outage_minutes:usablePlan?(planned.reduce((n,s)=>n+Date.parse(s.end_utc)-Date.parse(s.start_utc),0)/60000):null};
 }

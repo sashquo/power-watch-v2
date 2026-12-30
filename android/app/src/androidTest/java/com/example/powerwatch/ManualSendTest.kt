@@ -24,7 +24,7 @@ class ManualSendTest {
         val prefs = Settings.prefs(context)
         val previousEnabled = Settings.enabled(context)
         val previousGridSensing = Settings.gridSensing(context)
-        val previousUrl = Settings.url(context)
+        context.getSharedPreferences("secure", 0).edit().clear().commit()
         val pending = PendingEvent(UUID.randomUUID().toString(), "{}")
         context.stopService(service)
         try {
@@ -49,7 +49,7 @@ class ManualSendTest {
             context.stopService(service)
             Settings.setGridSensing(context, previousGridSensing)
             Outbox(context).use { it.remove(listOf(pending)) }
-            prefs.edit().putBoolean("enabled", previousEnabled).putString("url", previousUrl)
+            prefs.edit().putBoolean("enabled", previousEnabled)
                 .remove("manual_status").remove("manual_message").apply()
         }
     }
@@ -62,7 +62,7 @@ class ManualSendTest {
         context.stopService(service)
         SystemClock.sleep(500)
         val previousEnabled = Settings.enabled(context)
-        val previousUrl = Settings.url(context)
+        context.getSharedPreferences("secure", 0).edit().clear().commit()
         try {
             prefs.edit().putBoolean("enabled", false).remove("url").remove("manual_status").commit()
             val existing = Outbox(context).use { it.read(Int.MAX_VALUE).map(PendingEvent::id).toSet() }
@@ -86,7 +86,7 @@ class ManualSendTest {
             Outbox(context).use { it.remove(created) }
         } finally {
             context.stopService(service)
-            prefs.edit().putBoolean("enabled", previousEnabled).putString("url", previousUrl)
+            prefs.edit().putBoolean("enabled", previousEnabled)
                 .remove("manual_status").remove("manual_message").apply()
         }
     }

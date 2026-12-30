@@ -142,6 +142,9 @@ test('Separate outage/restoration preferences suppress only the matching real tr
     for(const state of ['POWER_OFF','POWER_ON']) {
       const e=await fixture('power',{power_off:false,power_on:true});
       const id=randomUUID(),key='power:'+id,now=new Date().toISOString();
+      const before=new Date(Date.parse(now)-30000).toISOString();
+      await e.DB.prepare("INSERT INTO events VALUES('BASE','test','startup',?,?,?,90,?)")
+        .bind(state==='POWER_ON'?'POWER_OFF':'POWER_ON',before,before,state==='POWER_ON'?0:1).run();
       await e.DB.prepare('INSERT INTO events(event_id,device_id,kind,state,observed_at,received_at,battery_percent,plugged) VALUES(?,?,?,?,?,?,?,?)').bind(id,'test','transition',state,now,now,90,state==='POWER_ON'?1:0).run();
       await e.DB.prepare('UPDATE notification_log SET notification_key=?').bind(key).run();
       await e.DB.prepare('UPDATE push_delivery SET notification_key=?').bind(key).run();

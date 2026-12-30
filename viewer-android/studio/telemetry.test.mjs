@@ -1,6 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chartGeometry, liveMode, minuteSeries, dayNotice, planLabel, readingTime} from './telemetry.mjs';
+import {chartGeometry, liveMode, minuteSeries, dayNotice, planLabel, readingTime, kyivFormatter,
+  budgetAction, loadBudget, liquidMode} from './telemetry.mjs';
+
+test('Budget recommendations follow the capped wattage even with time to spare',()=>{
+  const high=loadBudget(3520, 75, 120, 180);
+  assert.equal(high.short,false);
+  assert.equal(high.delta,-520);
+  assert.equal(budgetAction(high.delta),'Зменшити на');
+  assert.equal(Math.round(high.remaining),25);
+  const lower=loadBudget(500, 75, 120, 180);
+  assert.equal(lower.delta,256);
+  assert.equal(budgetAction(lower.delta),'Можна додати');
+  assert.equal(budgetAction(loadBudget(3000, 80, 60, 75).delta),'Без запасу');
+  assert.equal(budgetAction(loadBudget(0, 50, 120, 10).delta),'Навіть без навантаження не вистачить');
+  assert.equal(loadBudget(null, 50, 120, 120),null);
+  assert.equal(loadBudget(100, 50, 120, 0),null);
+  assert.equal(loadBudget(100, 50, null, 120),null);
+});
+
+test('A missing direction uses neutral water, never animated discharge',()=>{
+  assert.deepEqual([-1,0,1,2,3].map(liquidMode),[2,0,1,2,2]);
+});
+
+test('Legacy WebView ICU does not abort the renderer or fall back to the device time zone',()=>{
+  const requested = [];
+  function Legacy(locale, options) {
+    requested.push(options.timeZone);
+    if (options.timeZone !== 'Europe/Kiev') throw new RangeError();
+    return new Intl.DateTimeFormat(locale, options);
+  }
+  const utc=Date.parse('2026-07-21T21:12:53Z');
+  assert.equal(kyivFormatter(true,Legacy).format(utc),'00:12:53');
+  assert.deepEqual(requested,['Europe/Kyiv','Europe/Kiev']);
+  assert.equal(kyivFormatter(false,Legacy).format(utc),'00:12');
+  function Unsupported() { throw new RangeError(); }
+  assert.equal(kyivFormatter(true,Unsupported).format(utc),'—');
+});
 
 const item={online:true,hid_ok:true,cdc_ok:true,battery_soc_pct:45,battery_direction:1,
   output_total_w:218,input_total_w:0,observed_at:'2026-12-29T17:18:00Z'};

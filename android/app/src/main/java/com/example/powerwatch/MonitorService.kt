@@ -26,12 +26,14 @@ class MonitorService : Service() {
     private val deliveryWorker = Executors.newSingleThreadExecutor()
     private val detector = PowerDetector()
     private lateinit var captureOutbox: Outbox
+    private lateinit var journal: CaptureJournal
     private lateinit var deliveryOutbox: Outbox
     private lateinit var delivery: SensorDelivery
     private var routeWatch: AutoCloseable? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var monitoring = false
     private var receiverRegistered = false
+    private var lastWakeRenewal = 0L
     @Volatile private var closing = false
 
     private var manualRequested = false
@@ -65,12 +67,13 @@ class MonitorService : Service() {
     override fun onCreate() {
         super.onCreate()
         captureOutbox = Outbox(this)
+        journal = CaptureJournal(this, captureOutbox::add)
         deliveryOutbox = Outbox(this)
         delivery = SensorDelivery(this, deliveryOutbox, canContinue = { !closing && Settings.gridSensing(this) })
         val preferences = Settings.prefs(this)
         preferences.registerOnSharedPreferenceChangeListener(gridRoleListener)
         if (preferences.getString("manual_status", null) == "sending") {
-            setManualStatus("queued", "Попередню відправку перервано. Перевір записи в черзі.")
+            setManualStatus("failed", "Попереднє надсилання перервано. Перевір чергу.")
         }
     }
 
@@ -126,6 +129,7 @@ class MonitorService : Service() {
     private fun startMonitoring() {
         monitoring = true
         monitoringActive = true
+        if (wakeLock?.isHeld == true) wakeLock?.release()
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PowerWatch:monitor")
             .apply { setReferenceCounted(false) }
@@ -146,6 +150,7 @@ class MonitorService : Service() {
         if (!monitoring || closing) return
         handler.removeCallbacks(settle)
         if (!refreshGridRole()) return
+        holdForMonitoring()
         val reading = sensorReading(this) ?: return
         val elapsed = SystemClock.elapsedRealtime()
         val wall = System.currentTimeMillis()
@@ -167,12 +172,36 @@ class MonitorService : Service() {
         }
     }
 
+    // Maintain heartbeat continuity on a dedicated outlet. A periodic Handler alone
+    // can sleep through an outage. Never hold this lease in reserve mode.
+    private fun holdForMonitoring() {
+        val lock = wakeLock ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (!lock.isHeld || now - lastWakeRenewal >= SERVICE_WAKE_TIMEOUT / 2) {
+            lock.acquire(SERVICE_WAKE_TIMEOUT)
+            lastWakeRenewal = now
+        }
+    }
+
+    private fun recoverCaptures() {
+        if (!journal.hasPending) return
+        val revision = gridRevision ?: return
+        captureWorker.execute {
+            val replayed = runCatching {
+                Settings.captureIfGridSensing(this, revision) { check(journal.drain()) }
+            }.getOrDefault(false)
+            if (replayed) {
+                Settings.prefs(this).edit().remove("capture_issue").apply()
+                handler.post { if (!closing) requestFlush() }
+            }
+        }
+    }
+
     private val tick = object : Runnable {
         override fun run() {
             if (!monitoring || closing) return
-            Settings.prefs(this@MonitorService).edit().putLong("last_tick", System.currentTimeMillis()).apply()
             if (refreshGridRole()) {
-                wakeLock?.acquire(SERVICE_WAKE_TIMEOUT)
+                recoverCaptures()
                 observePower()
                 requestFlush()
             }
@@ -208,26 +237,32 @@ class MonitorService : Service() {
 
     private fun persist(kind: String, reading: SensorReading, wall: Long, manual: Boolean = false) {
         val observedRevision = gridRevision ?: return
-        val event = newSensorEvent(Settings.id(this), kind, reading, wall)
+        val eventId = java.util.UUID.randomUUID().toString()
+        val origin = SensorConfig.originOf(Settings.url(this))
         if (manual) {
             handler.removeCallbacks(manualSettleTimeout)
             manualCapturePending = true
-            manualId = event.id
+            manualId = eventId
         }
         captureWorker.execute {
             val capture = runCatching {
                 Settings.captureIfGridSensing(this, observedRevision) {
-                    captureOutbox.add(event)
+                    val event = newSensorEvent(Settings.id(this), kind, reading, wall, eventId)
+                    check(journal.save(event, origin))
                     Settings.capturedReading(this, kind, Instant.ofEpochMilli(wall).toString(), reading)
                 }
             }
-            if (capture.getOrNull() == false) return@execute
-            val saved = capture.isSuccess
-            if (!saved) Settings.prefs(this).edit()
+            val saved = capture.getOrNull() == true
+            if (capture.isFailure) Settings.prefs(this).edit()
                 .putString("capture_issue", "Не вдалося зберегти спостереження. Перевір вільне місце.").apply()
             handler.post {
                 if (!closing) {
-                    val stillManual = manual && manualId == event.id
+                    if (capture.isFailure && !journal.hasPending && observedRevision == gridRevision) {
+                        // Storage could not even stage the event. Resume with a new baseline.
+                        detector.reset()
+                        lastCaptureElapsed = 0L
+                    }
+                    val stillManual = manual && manualId == eventId
                     if (stillManual) manualCapturePending = false
                     if (stillManual && !saved) finishManual("failed", "Не вдалося зберегти спостереження.")
                     if (saved) {
@@ -265,13 +300,14 @@ class MonitorService : Service() {
         forceAgain = false
 
         val sample = manualId
-        if (sample != null && sample in result.acknowledgedIds) {
+        if (sample != null && sample in result.rejectedIds) {
+            finishManual("failed", "Сервер відхилив спостереження. Його збережено для перевірки.")
+        } else if (sample != null && sample in result.acknowledgedIds) {
             finishManual("sent", "Сервер підтвердив нове спостереження.")
         } else if (sample != null && sample == requestedId && !manualCapturePending && !force &&
             !(result.outcome == DeliveryOutcome.SENT && result.morePending)) {
             finishManual("queued", result.message ?: "Спостереження залишилося в черзі.")
         }
-
         if (runAgain) requestFlush(force)
         else if (monitoring) result.retryAtElapsed?.let {
             handler.postDelayed(retry, (it - SystemClock.elapsedRealtime()).coerceAtLeast(100L))
@@ -311,7 +347,7 @@ class MonitorService : Service() {
             if (!enabled && wakeLock?.isHeld == true) {
                 wakeLock?.release()
             }
-            if (manualRequested) finishManual("queued", GRID_PAUSED)
+            if (manualRequested) finishManual("failed", GRID_PAUSED)
         }
         return enabled
     }
@@ -323,7 +359,7 @@ class MonitorService : Service() {
         manualInProgress = false
         handler.removeCallbacksAndMessages(null)
         Settings.prefs(this).unregisterOnSharedPreferenceChangeListener(gridRoleListener)
-        if (manualRequested) setManualStatus("queued", "Відправку перервано. Перевір записи в черзі.")
+        if (manualRequested) setManualStatus("failed", "Надсилання перервано. Перевір чергу.")
         runCatching { routeWatch?.close() }
         if (receiverRegistered) unregisterReceiver(powerReceiver)
         if (wakeLock?.isHeld == true) wakeLock?.release()

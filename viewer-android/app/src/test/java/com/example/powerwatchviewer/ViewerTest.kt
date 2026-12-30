@@ -58,7 +58,68 @@ class ViewerTest {
             assertNull(nextPlanChange(s,now))
         }
     }
+    @Test fun coincidentOutageEdgesAreNotSwitches() {
+        val slots = org.json.JSONArray()
+        for ((a,b) in listOf(11 to 14, 10 to 13, 14 to 15, 11 to 12, 16 to 16)) {
+            slots.put(JSONObject().put("status", "ScheduleApplies")
+                .put("start_utc", "2026-10-15T" + a + ":00:00Z")
+                .put("end_utc", "2026-10-15T" + b + ":00:00Z"))
+        }
+        val merged = mergedOutageWindows(JSONObject().put("slots",slots)).single()
+        assertEquals(timestamp("2026-10-15T10:00:00Z"),merged.first)
+        assertEquals(timestamp("2026-10-15T15:00:00Z"),merged.second)
+    }
+
     @Test fun countdownRoundsUpAndNeverGoesNegative() {
         assertEquals("1 хв",countdown(1,0));assertEquals("1 год 1 хв",countdown(3600001,0));assertEquals("0 хв",countdown(1,2))
+    }
+
+    @Test fun repeatedCivilHourHasTwoDistinctVisualAndSpokenOffsets() {
+        val a = "2026-10-25T00:30:00Z"
+        val b = "2026-10-25T01:30:00Z"
+        val labels = scheduleWindowLabels(java.time.LocalDate.parse("2026-10-25"), listOf(timestamp(a)!! to timestamp(b)!!)).single()
+        assertEquals("03:30 UTC+03–03:30 UTC+02", labels.full)
+        assertEquals(labels.full, labels.compact)
+        assertEquals("03:30", localTime("2026-10-26T01:30:00Z"))
+    }
+
+    @Test fun oldTzdbRetainsKyivRulesAndNeverFallsBackToAPermanentOffset() {
+        val zone = kyivZone { key ->
+            if (key == "Europe/Kiev") java.time.ZoneId.of(key) else throw java.time.zone.ZoneRulesException(key)
+        }
+        for ((date, hours) in listOf("2026-03-29" to 23L,"2026-10-25" to 25L)) {
+            val day = java.time.LocalDate.parse(date)
+            assertEquals(hours,java.time.Duration.between(day.atStartOfDay(zone),day.plusDays(1).atStartOfDay(zone)).toHours())
+        }
+        assertEquals(java.time.ZoneOffset.UTC,kyivZone { throw java.time.zone.ZoneRulesException(it) })
+    }
+
+    @Test fun conflictingStateAndMalformedTtlCannotPublishAFreshReading() {
+        val now = java.time.Instant.parse("2026-12-29T15:30:00Z")
+        val row = JSONObject().put("last_observed_at",now.toString()).put("effective_state","POWER_OFF")
+            .put("device_id","ecoflow-usb").put("last_known_state","POWER_ON")
+        assertEquals("UNKNOWN",effectiveState(row,now.toEpochMilli()))
+        row.put("last_known_state","POWER_OFF")
+        for (value in listOf(1.5, 0, -1, "150", JSONObject.NULL))
+            assertEquals("UNKNOWN",effectiveState(row.put("fresh_for_s",value),now.toEpochMilli()))
+        assertEquals("POWER_OFF",effectiveState(row.put("fresh_for_s",150),now.toEpochMilli()))
+        assertNull(row.put("actual_outage_minutes","NaN").nullableNumber("actual_outage_minutes"))
+    }
+
+    @Test fun newBindingCannotMixOriginsOrReuseTheOldExpiry() {
+        val first = "https://one.invalid"
+        val second = "https://two.invalid"
+        val now = java.time.Instant.parse("2026-12-28T00:00:00Z")
+        val encoded = ViewerSession(second, "test-B", now.plusSeconds(1).toString()).encode()
+        val decoded = requireNotNull(ViewerSession.decode(encoded,first,now.minusSeconds(30).toString()))
+        assertFalse(decoded.matches(first, "test-B"))
+        assertFalse(decoded.matches(second, "test-A"))
+        assertTrue(decoded.matches(second, "test-B"))
+        assertTrue(decoded.valid(now))
+        assertFalse(decoded.valid(now.plusSeconds(1)))
+        assertFalse(ViewerSession(second, "test-B", now.plusSeconds(1).toString(), revoked = true).valid(now))
+        assertNull(ViewerSession.decode(encoded.dropLast(1),first,null))
+        assertNull(ViewerSession.decode("test-A",null,null))
+        assertTrue(requireNotNull(ViewerSession.decode("test-A",first,null)).matches(first,"test-A"))
     }
 }

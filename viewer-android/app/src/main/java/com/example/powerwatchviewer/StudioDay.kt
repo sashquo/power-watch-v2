@@ -62,7 +62,7 @@ private fun emergencyReference(schedule: JSONObject, group: String, date: LocalD
 // The clock, the inline schedule and the tapped sheet must all use the same two civil days.
 // A timeline can supply saved hours, but never supersede a newer explicit bulletin.
 internal fun studioPlans(state: ViewerState, date: LocalDate, now: Long): List<JSONObject> {
-    val schedule = state.schedule?.takeIf { matchesViewerGroup(it, state.group) }
+    val schedule = suppressConflictingPlan(state.schedule, state.status, now)?.takeIf { matchesViewerGroup(it, state.group) }
     val cached = state.todayTimeline(date)?.takeIf {
         (state.schedule == null || schedule != null) && matchesViewerGroup(it, state.group)
     }
@@ -152,7 +152,7 @@ internal fun studioDay(
     val sameGroup = if (state.status?.has("sensor_schedule_group") == true) {
         !state.status.isNull("sensor_schedule_group") && state.status.optString("sensor_schedule_group") == state.group
     } else state.group == BuildConfig.DEFAULT_GROUP && devices.size == 1
-    val schedule = state.schedule?.takeIf { matchesViewerGroup(it, state.group) }
+    val schedule = suppressConflictingPlan(state.schedule, state.status, now)?.takeIf { matchesViewerGroup(it, state.group) }
     val plans = studioPlans(state, date, now)
     val today = plans.first()
     val verified = today.optBoolean("schedule_verified") && today.knownHours()
@@ -368,7 +368,7 @@ private fun DashboardDay.elapsedStats(plan: JSONObject, verified: Boolean, sameG
     fun row(state: String, duration: Long): JSONObject {
         val actualMinutes = (duration / MINUTE_MS).takeIf { hasMeasurements }
         val planned = slots.filter { it.state == state }.sumOf { (minOf(it.end, now) - it.start).coerceAtLeast(0) }
-        val plannedMinutes = (planned / MINUTE_MS).takeIf { verified }
+        val plannedMinutes = (planned / MINUTE_MS).takeIf { verified && sameGroup }
         val diff = if (comparable && actualMinutes != null && plannedMinutes != null) actualMinutes - plannedMinutes else null
         return JSONObject().put("actual", actualMinutes ?: JSONObject.NULL)
             .put("planned", plannedMinutes ?: JSONObject.NULL).put("diff", diff ?: JSONObject.NULL)

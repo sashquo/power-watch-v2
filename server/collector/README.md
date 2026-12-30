@@ -18,7 +18,7 @@ npm start
 | `POWER_WATCH_ORIGIN` | HTTPS origin of the configured Power Watch Worker, without a path, credentials, or query. |
 | `ECOFLOW_SERIAL` | Serial for the same station configured in the Worker. |
 | `ECOFLOW_INGEST_TOKEN` | The same dedicated 32–128 character Cloudflare secret configured for the Worker. Its allowed characters are letters, digits, underscore and hyphen. |
-| `ECOFLOW_SPOOL_PATH` | SQLite file on private persistent storage. Defaults to `ecoflow-spool.sqlite` in the current working directory. Use one process for each spool. |
+| `ECOFLOW_SPOOL_PATH` | SQLite file on private persistent storage. Defaults to `ecoflow-official-<scope>.sqlite` in the current working directory. Use one process for each spool. |
 | `ECOFLOW_MQTT_CLIENT_ID` | Optional stable client ID of up to 23 characters for this station and Worker. The default is derived from the Worker origin and station serial. Use one collector per client ID. |
 
 Configure the access key and secret key on the Worker. The collector obtains the broker credentials through the authenticated Worker endpoint and retains them in memory for the connection. It requests MQTT 3.1.1 with TLS certificate verification and subscribes to the two read-only topics `/open/{account}/{serial}/quota` and `/open/{account}/{serial}/status`. It requests a persistent session and QoS 1, renews credentials and subscribes again on every reconnect, and backs off from 1 to 60 seconds. Even longer wait hints from HTTP `Retry-After` take precedence, up to one day.
@@ -48,6 +48,12 @@ With Node.js 24 or later and `upsd` listening on `127.0.0.1:3493`, set `ECOFLOW_
 Run `node nut-provider.js --check` for one sanitized local reading without a relay token. Once the local read succeeds, set `ECOFLOW_WORKER_URL`, `ECOFLOW_RELAY_SOURCE_ID` and `ECOFLOW_RELAY_TOKEN`. Run `node nut-provider.js --once` to send one reading or `node nut-provider.js` for continuous collection. Follow the [Windows setup](../../docs/ECOFLOW-RELAY.md#windows) for the read-only driver and server.
 
 ## Spool and recovery
+
+Official records are bound to the provider, format version, Worker origin and station. Rotating a token retains this scope. Keep any previous unscoped `ecoflow-spool.sqlite` private and separate. Do not repoint it at another Worker. A scope mismatch suspends delivery and leaves the original rows in place. Only recover an older queue after independently checking its destination.
+
+Official REST quota snapshots and MQTT frames without a verified observation time are archived only. The bundled MQTT bridge recognizes the status timestamp in milliseconds. It does not assign measurement semantics to an undocumented quota timestamp. A status can confirm connectivity without a new measurement.
+
+NUT supplies `discharge_remaining_s` in seconds and the whole-minute compatibility field. The Worker subtracts elapsed time from the estimate. A future timestamp after a clock correction is quarantined as `nut_clock_invalid`. Inspect these rows on the private host and verify the clock before replay. A single permanently rejected packet is isolated. Network and authorization failures retain the pending queue.
 
 Each incoming telemetry frame accepted by the selected provider is queued in a local SQLite transaction before acknowledgement. QoS 1 publishes flagged by the broker as duplicate can be identified using a bounded receipt cache for the current broker session. Delivery uses stable per-sample IDs so HTTP retries can be deduplicated by the Worker. The collector removes a batch only after the Worker acknowledges the entire batch. Identical reports with distinct identities are preserved. Disconnected reports may be lost with QoS 0 or when the broker expires a session.
 

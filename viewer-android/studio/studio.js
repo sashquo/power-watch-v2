@@ -1,7 +1,6 @@
-import { chartGeometry, minuteSeries, dayNotice } from './telemetry.mjs';
+import { chartGeometry, minuteSeries, dayNotice, clock, liquidMode, maxPower, loadBudget, budgetAction } from './telemetry.mjs';
 window.createStudio=({html,Hero,Upcoming,useEffect,useRef,useState,reduce})=>{
  const duration=n=>n==null?'—':n<1?'менше 1 хв':[n>=60?`${Math.floor(n/60)} год`:'',n%60?`${n%60} хв`:''].filter(Boolean).join(' ');
- const clock=m=>[Math.floor(m/60)%24,m%60].map(n=>String(n).padStart(2,'0')).join(':');
  function Liquid({soc,mode,palette,state}){
   const ref=useRef(null);
   useEffect(()=>{
@@ -16,7 +15,6 @@ window.createStudio=({html,Hero,Upcoming,useEffect,useRef,useState,reduce})=>{
    }draw(0);return()=>cancelAnimationFrame(frame)
   },[mode,soc,palette,state]);return html`<canvas class="water" width="400" height="400" ref=${ref} aria-hidden="true"/>`
  }
- const idle=12,maxPower=3000;
  function glyph(type){
   const shapes={power:'M14 2 4 14h7l-1 8 10-12h-7z',timer:'M9 2h6 M12 5a8.5 8.5 0 1 0 .01 0 M12 9v4l3 2 M19 7l1.5-1.5',battery:'M4 6h14q2 0 2 2v8q0 2-2 2H4q-2 0-2-2V8q0-2 2-2 M23 10v4 M6 10v4 M10 10v4',plus:'M4 12h16 M12 4v16',minus:'M4 12h16',avg:'M2 14q5-9 10-3t10-2',peak:'M2 17h5l5-12 5 12h5',charge:'M12 21V4m-7 7 7-7 7 7'};
   return html`<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill=${type==='power'?'currentColor':'none'} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round"><path d=${shapes[type]}/></svg>`
@@ -49,15 +47,12 @@ window.createStudio=({html,Hero,Upcoming,useEffect,useRef,useState,reduce})=>{
  function Budget({load,soc,minutes,now,sample,etaClock}){
   // Derive the estimate from the reported runtime at the current load only.
   const runtime=sample.discharge_remaining_min;
-  const known=minutes>0 && load!=null && runtime>0;
-  const limit=known?Math.min(maxPower,Math.floor(runtime*(load+idle)/minutes-idle)):null;
-  const short=known && minutes>runtime;
-  const delta=known ? Math.floor(limit-load) : null;
-  const remaining=known?Math.max(0,Math.min(soc,soc*(1-minutes/runtime))):null;
+  const estimate=loadBudget(load,soc,minutes,runtime);
+  const {short,delta,remaining}=estimate??{};
   return html`<div class="budget" data-short=${short}>
    <${Metrics} watts=${load} minutes=${runtime==null?null:Math.floor(runtime)}/>
    ${sample.input_total_w>0&&html`<div class="charge-time">Вхід · ${sample.input_total_w} Вт</div>`}
-   ${known&&html`<div class="forecast" aria-live="polite"><div>${glyph('battery')}${short?`До ${etaClock??clock(now+minutes)} бракує`:`О ${etaClock??clock(now+minutes)} залишиться`}<b>${short?duration(Math.ceil(minutes-runtime)):Math.round(remaining)+'%'}</b></div><div>${glyph(short?'minus':'plus')}${limit<0?'Навіть без навантаження не вистачить':delta===0?'Без запасу':short?'Зменшити на':'Можна додати'}${limit>=0&&delta!==0&&html`<b>${Math.abs(delta)} Вт</b>`}</div></div>`}
+   ${estimate&&html`<div class="forecast" aria-live="polite"><div>${glyph('battery')}${short?`До ${etaClock??clock(now+minutes)} бракує`:`О ${etaClock??clock(now+minutes)} залишиться`}<b>${short?duration(Math.ceil(minutes-runtime)):Math.round(remaining)+'%'}</b></div><div>${glyph(delta==null||delta<0?'minus':'plus')}${budgetAction(delta)}${delta!=null&&delta!==0&&html`<b>${Math.abs(delta)} Вт</b>`}</div></div>`}
   </div>`
  }
  return function Studio({mode,load,soc,d,telemetry,now,palette,sample}){
@@ -67,11 +62,11 @@ window.createStudio=({html,Hero,Upcoming,useEffect,useRef,useState,reduce})=>{
   const hz=sample?.ac_input_frequency_hz!=null?sample.ac_input_frequency_hz+' Гц':d.hz;
   const grid=[volts,hz?.replace('.0 ',' ')].filter(v=>v&&!v.includes('—')).join(' · ');
   const showWatts=!!sample&&(sample.cdc_ok||telemetry);
-  return html`<section class="studio" data-mode=${mode===3?2:mode}>
+  return html`<section class="studio" data-mode=${liquidMode(mode)}>
    ${!off&&grid&&html`<div class="mains" style=${{textAlign:'center',margin:0}}>${grid}</div>`}
    <h1 class="status">${d.status[0]} <em>${d.status[1]}</em></h1>
    <div class="eta">${delay>0?html`${off?'Буде через':'Вимкнуть через'}<b>${duration(delay)}</b>`:d.awaitingSensor?'Чекаємо на сенсор':d.delay>0?html`Затримка<b>${duration(d.delay)}</b>`:dayNotice(d)}</div>
-   <div class="scene"><${Hero} d=${d}><div class="battery sphere">${telemetry&&html`<${Liquid} palette=${palette} state=${d.state} soc=${soc} mode=${mode===3?2:mode}/>`}<span>EcoFlow</span><strong>${telemetry?html`${soc}<small>%</small>`:'—'}</strong><span>${!telemetry?'Немає даних':mode===-1?'—':['Розряд','Заряджання','Очікування','Повний заряд'][mode]}</span></div><//></div>
+   <div class="scene"><${Hero} d=${d}><div class="battery sphere">${telemetry&&html`<${Liquid} palette=${palette} state=${d.state} soc=${soc} mode=${liquidMode(mode)}/>`}<span>EcoFlow</span><strong>${telemetry?html`${soc}<small>%</small>`:'—'}</strong><span>${!telemetry?'Немає даних':mode===-1?'—':['Розряд','Заряджання','Очікування','Повний заряд'][mode]}</span></div><//></div>
    <${Upcoming} d=${d}/>
    ${showWatts&&html`<div class="instrument">
    ${mode!==0?html`<div class="readings">

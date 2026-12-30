@@ -1,5 +1,4 @@
-import {parsePlannedResponse} from './schedule.js';
-import {hash} from './security.js';
+import {archivedPlan,parsePlannedResponse} from './schedule.js';
 import {plannedReminders} from './reminders.js';
 import {providerPayload,providerName} from './provider.js';
 import {recordVersion} from './changes.js';
@@ -36,7 +35,7 @@ export async function addressLookup(data) {
   if(!Array.isArray(items)||items.some(x=>!Number.isSafeInteger(x.id)||typeof x.value!=='string'||x.value.length>200)){const e=new Error('provider_unavailable');e.reason='upstream_items';throw e;}
   return {items:items.slice(0,100)};
 }
-export async function refreshProvider(env,payload=null) {
+export async function refreshProvider(env,payload=null,statements=[]) {
   try {
     payload??=await providerPayload(env);
     if(!payload||Array.isArray(payload)||typeof payload!=='object'||Object.keys(payload).length>100)throw new Error('provider_unavailable');
@@ -46,38 +45,61 @@ export async function refreshProvider(env,payload=null) {
     // Reject a malformed payload before replacing any good cached plans.
     // A retired optional group must not block the primary plan.
     const plans=new Map();
-    for(const group of groups) {
-      if(group!==primary&&!Object.hasOwn(payload,group))continue;
-      plans.set(group,parsePlannedResponse(payload,group));
+    const clean={};
+    for(const [group,item] of Object.entries(payload)){
+      if(!/^\d{1,2}\.\d$/.test(group))continue;
+      try{
+        const parsed=parsePlannedResponse(payload,group);
+        if(groups.has(group))plans.set(group,parsed);
+        clean[group]=item;
+      }catch(e){ if(group===primary)throw e;
+        if(groups.has(group))clean[group]=null; }
     }
+    if(primary&&!plans.has(primary))throw new Error('provider_unavailable');
+    payload=clean;
     const at=new Date().toISOString();
-    await env.DB.prepare('INSERT INTO provider_cache(singleton,payload,fetched_at,last_error) VALUES(1,?,?,NULL) ON CONFLICT(singleton) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at,last_error=NULL').bind(JSON.stringify(payload),at).run();
-    await env.DB.prepare('INSERT OR IGNORE INTO provider_checks(checked_at,source,published_at) VALUES(?,?,?)').bind(at,plans.get(primary)?.days[0]?.source??(env.SCHEDULE_PROVIDER==='DTEK'?'DTEK':'YASNO'),payload[primary]?.updatedOn??null).run();
-    for(const [group,plan] of plans)await recordVersion(env,group,plan,at,plan.sourceUpdatedAt);
+    statements.push(env.DB.prepare('INSERT INTO provider_cache(singleton,payload,fetched_at,last_error) VALUES(1,?,?,NULL) ON CONFLICT(singleton) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at,last_error=NULL').bind(JSON.stringify(payload),at));
+    statements.push(env.DB.prepare('INSERT OR IGNORE INTO provider_checks(checked_at,source,published_at) VALUES(?,?,?)').bind(at,plans.get(primary)?.days[0]?.source??(env.SCHEDULE_PROVIDER==='DTEK'?'DTEK':'YASNO'),payload[primary]?.updatedOn??null));
+    statements.push(env.DB.prepare(`INSERT OR IGNORE INTO provider_group_checks(group_id,checked_at)
+      SELECT value,? FROM json_each(?)`).bind(at,JSON.stringify(Object.keys(clean).filter(g=>clean[g]))));
+    for(const [group,plan] of plans)await recordVersion(env,group,plan,at,plan.sourceUpdatedAt,statements);
+    await env.DB.batch(statements);
     return payload;
   } catch(e) {
     await env.DB.prepare("UPDATE provider_cache SET last_error='provider_unavailable' WHERE singleton=1").run();
     throw e;
   }
 }
-export async function groupRevisionsForRange(env,group,from,to) {
-  return (await env.DB.prepare(`WITH candidates AS (
+export function groupRevisionQuery(env,group,from,to) {
+  return env.DB.prepare(`WITH candidates AS (
     SELECT r.id,r.fetched_at,r.days_json,r.slots_json,json_extract(day.value,'$.date_local') AS date_local,
       ROW_NUMBER() OVER (PARTITION BY json_extract(day.value,'$.date_local') ORDER BY r.fetched_at DESC,r.rowid DESC) AS rank
-    FROM group_revisions r,json_each(r.days_json) day
-    WHERE r.group_id=? AND json_extract(day.value,'$.date_local') BETWEEN ? AND ?
-  ) SELECT id,fetched_at,days_json,slots_json,date_local FROM candidates WHERE rank=1`).bind(group,from,to).all()).results;
+    FROM group_revisions r,json_each(CASE WHEN json_valid(r.days_json) THEN r.days_json END) day
+    WHERE r.group_id=? AND CASE WHEN day.type='object' THEN json_extract(day.value,'$.date_local') END BETWEEN ? AND ?
+  ) SELECT id,fetched_at,days_json,slots_json,date_local FROM candidates WHERE rank=1`).bind(group,from,to);
+}
+export async function groupRevisionsForRange(env,group,from,to) {
+  return (await groupRevisionQuery(env,group,from,to).all()).results;
 }
 export async function groupSnapshot(env,group,from,to) {
   if(!group)return {meta:null,days:[],slots:[],revisions:[]};
-  const [cache,latest,revisions]=await Promise.all([
-    env.DB.prepare('SELECT fetched_at,last_error,json_extract(payload,?) AS item FROM provider_cache WHERE singleton=1').bind(`$."${group}"`).first(),
-    env.DB.prepare('SELECT id FROM group_revisions WHERE group_id=? ORDER BY fetched_at DESC,rowid DESC LIMIT 1').bind(group).first(),
-    from&&to?groupRevisionsForRange(env,group,from,to):[]
-  ]);
+  const key=`$."${group}"`;
+  const query=env.DB.prepare(`SELECT c.fetched_at,c.last_error,json_extract(c.payload,?) AS item,
+      json_type(c.payload,?) AS kind,r.id,r.fetched_at saved_at,r.days_json,r.slots_json,r.published_at
+      FROM provider_cache c LEFT JOIN group_revisions r ON r.id=(
+        SELECT id FROM group_revisions WHERE group_id=? ORDER BY fetched_at DESC,rowid DESC LIMIT 1
+      ) WHERE c.singleton=1`).bind(key,key,group);
+  const [cached,history]=await env.DB.batch(from&&to?[query,groupRevisionQuery(env,group,from,to)]:[query]);
+  const cache=cached.results[0],revisions=history?.results??[];
+  // A corrupt item is explicitly marked JSON null. A retired key is absent.
+  const saved=cache?.kind==='null'&&cache.id?archivedPlan(cache):null;
+  if(saved)return {
+    meta:{fetched_at:cache.saved_at,last_error:'provider_unavailable',revision:cache.id,source_updated_at:cache.published_at,group_id:group},
+    ...saved,revisions
+  };
   let parsed=null;
   if(cache?.item)try{parsed=parsePlannedResponse({[group]:JSON.parse(cache.item)},group);}catch{}
-  return {meta:parsed?{fetched_at:cache.fetched_at,last_error:cache.last_error,revision:latest?.id,source_updated_at:parsed.sourceUpdatedAt,group_id:group}:null,
+  return {meta:parsed?{fetched_at:cache.fetched_at,last_error:cache.last_error,revision:cache.id,source_updated_at:parsed.sourceUpdatedAt,group_id:group}:null,
     days:parsed?.days??[],slots:parsed?.slots??[],revisions};
 }
 export async function groupSchedule(env,group) {

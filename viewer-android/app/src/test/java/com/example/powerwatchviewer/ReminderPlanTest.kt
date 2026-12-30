@@ -84,4 +84,76 @@ class ReminderPlanTest {
         assertEquals("24:00",intervalClock("2026-10-15T21:00:00Z","2026-10-15"))
         assertEquals("00:00",intervalClock("2026-10-14T21:00:00Z","2026-10-15"))
     }
+
+    @Test fun pendingGraceIsRetainedOnlyForExistingUndeliveredValidIds() {
+        val initial = cachedReminders(plan(), sensor(at=now-60_000), emptyMap(), now-60_000)
+        fun reconcile(at: Long, old: List<CachedReminder> = initial, seen: Boolean = false, state: String = "POWER_ON") =
+            reconcileReminders(old, plan(), sensor(state, at), emptyMap(), at) { seen }
+        assertEquals(initial, reconcile(now))
+        assertEquals(initial, reconcile(now+1))
+        assertEquals(initial, reconcile(now+899_999))
+        assertTrue(reconcile(now+900_000).isEmpty())
+        assertTrue(reconcile(now+1, emptyList()).isEmpty())
+        assertTrue(reconcile(now+1, seen=true).isEmpty())
+        assertTrue(reconcile(now+1, state="POWER_OFF").isEmpty())
+    }
+
+    @Test fun providerRefusalAndContradictoryDayBlockCachedAlerts() {
+        val prior = now-60_000
+        val p = plan().put("state","STALE").put("source_error","timeout")
+        fun count() = cachedReminders(p,sensor(at=prior),emptyMap(),prior).size
+        assertEquals(0, count())
+        p.remove("source_error")
+        val day = JSONObject().put("date_local","2026-10-15").put("status","EmergencyShutdowns")
+        p.put("days", JSONArray().put(day))
+        assertEquals(0, count())
+        day.put("status","NoOutages")
+        assertEquals(0, count())
+        day.put("status","ScheduleApplies")
+        assertEquals(1, count())
+        val stale = sensor(at=prior).put("schedule",JSONObject().put("group",BuildConfig.DEFAULT_GROUP)
+            .put("fresh",false).put("state","STALE"))
+        assertTrue(cachedReminders(p,stale,emptyMap(),prior).isEmpty())
+    }
+
+    @Test fun futureShortSlotNeverPredictsTheEndOfAnEarlierOutage() {
+        val p = plan()
+        p.getJSONArray("slots").getJSONObject(0).put("start_utc","2026-10-15T12:03:00Z")
+            .put("end_utc","2026-10-15T12:12:00Z")
+        val reminder = CachedReminder("test", now, now+180000, now+720000, "soon-end", BuildConfig.DEFAULT_GROUP)
+        assertFalse(reminderAllowed(reminder,p,sensor("POWER_OFF"),emptyMap(),now))
+        assertTrue(cachedReminders(p,sensor("POWER_OFF"),emptyMap(),now).isEmpty())
+    }
+
+    @Test fun midnightNeedsTheConfirmedNextDayEvenOnShortAndLongKyivDays() {
+        for (key in listOf("2026-03-29", "2026-10-25", "2026-12-29")) {
+            val day = java.time.LocalDate.parse(key)
+            val tomorrow = day.plusDays(1)
+            val boundary = tomorrow.atStartOfDay(Kyiv).toInstant()
+            val clock = boundary.minusSeconds(600).toEpochMilli()
+            val start = boundary.minusSeconds(7200)
+            val current = JSONObject().put("date_local",key).put("status","ScheduleApplies")
+            val next = JSONObject().put("date_local",tomorrow.toString())
+            val days = JSONArray().put(current)
+            val slots = JSONArray().put(JSONObject().put("status","ScheduleApplies")
+                .put("start_utc",start.toString()).put("end_utc",boundary.toString()))
+            val p = plan().put("days",days).put("slots",slots).put("fetched_at",boundary.minusSeconds(700).toString())
+            val reminder = CachedReminder("test",clock,start.toEpochMilli(),boundary.toEpochMilli(),"soon-end",BuildConfig.DEFAULT_GROUP)
+            fun allowed() = reminderAllowed(reminder,p,sensor("POWER_OFF",clock),emptyMap(),clock)
+            assertFalse(allowed())
+            days.put(next)
+            for (kind in listOf("WaitingForSchedule","EmergencyShutdowns","ScheduleApplies")) {
+                next.put("status",kind)
+                assertFalse(allowed())
+            }
+            next.put("status","NoOutages")
+            assertTrue(allowed())
+            next.put("status","ScheduleApplies")
+            slots.put(JSONObject().put("status","ScheduleApplies").put("start_utc",boundary.toString())
+                .put("end_utc",boundary.plusSeconds(3600).toString()))
+            assertFalse(allowed())
+            assertEquals(boundary.plusSeconds(3600).toEpochMilli(),
+                cachedReminders(p,sensor("POWER_OFF",clock),emptyMap(),clock).first().end)
+        }
+    }
 }

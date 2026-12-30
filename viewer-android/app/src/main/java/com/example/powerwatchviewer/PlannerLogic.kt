@@ -35,7 +35,7 @@ fun plannerPeriods(schedule: JSONObject?, date: String, now: Long): List<StoryPe
 fun plannerTime(at: Long, reference: String): String {
     val instant = Instant.ofEpochMilli(at).atZone(Kyiv)
     val date = instant.toLocalDate().toString()
-    val clock = "%02d:%02d".format(instant.hour, instant.minute)
+    val clock = localTime(instant.toInstant().toString())
     return when (date) {
         reference -> clock
         LocalDate.parse(reference).plusDays(1).toString() -> "завтра $clock"

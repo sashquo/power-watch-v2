@@ -142,4 +142,24 @@ class DaylightLogicTest {
         val actual=JSONObject().put("start",iso(at("16:00"))).put("end",iso(at("18:00"))).put("state","POWER_OFF")
         assertTrue(intervalGraphic(d,actual,false,now).actual.all {it.state=="UNKNOWN"})
     }
+
+    @Test fun midnightDelayRequiresContinuityAndAnUnchangedPreviousBulletin() {
+        val midnight = at("00:00") + 86400000
+        val now = midnight + 60000
+        val p = plan(now).put("source_updated_at", iso(at("12:00")))
+        p.getJSONArray("days").put(JSONObject().put("date_local", "2026-11-05").put("status","NoOutages"))
+        val next = graphicDay(JSONObject().put("date_local","2026-11-05"))
+            .put("segments",JSONArray().put(JSONObject().put("start",iso(midnight)).put("end",iso(now)).put("state","POWER_OFF")))
+        val d = device(now)
+        assertNull(daylightTarget(p,d,next,now))
+        d.put("current_state_since",iso(at("19:00")))
+        assertEquals(at("23:00"),daylightTarget(p,d,next,now)?.at)
+        assertTrue(daylightTarget(p,d,next,now)?.late == true)
+        assertEquals(midnight,currentRun(next,d,now)?.start)
+        p.put("source_updated_at",iso(now))
+        assertNull(daylightTarget(p,d,next,now))
+        p.put("source_updated_at",iso(at("12:00")))
+        next.getJSONArray("segments").getJSONObject(0).put("start",iso(midnight+5000))
+        assertNull(daylightTarget(p,d,next,now))
+    }
 }

@@ -77,6 +77,9 @@ test('DTEK replaces empty emergency source end to end; selected groups, comparis
   t.mock.timers.enable({apis:['Date'],now});const e=env(fixture());
   await handler.scheduled({},e);
   const s=await(await read(e,'/v1/schedule')).json();assert.equal(s.state,'FRESH');assert.match(s.provider,/індивідуальний/);assert.equal(s.days[0].source,'DTEK');assert.equal(s.slots.length,2);
+  const unmapped=await(await read(e,'/v1/timeline?date=2026-10-14')).json();
+  assert.equal(unmapped.comparison.windows.length,0);
+  await e.DB.prepare("INSERT INTO device_state(device_id,last_known_state,last_observed_at,last_received_at) VALUES('test','POWER_ON',?,?)").bind(new Date(now).toISOString(),new Date(now).toISOString()).run();
   const timeline=await(await read(e,'/v1/timeline?date=2026-10-14')).json();assert.equal(timeline.planned_outage_minutes,150);assert.equal(timeline.plan_basis,'current');assert.equal(timeline.comparison.windows.length,2);
   const summary=await(await read(e,'/v1/summary')).json();assert.equal(summary.planned_outage_minutes,150);
   const analytics=await(await read(e,'/v1/analytics?from=2026-10-14&to=2026-10-14')).json();assert.equal(analytics.days[0].planned_outage_minutes,150);
@@ -160,8 +163,9 @@ test('Conflicting fallback notices, incomplete, old and unverified plans never o
     assert.equal((await e.DB.prepare('SELECT revision FROM schedule_meta').first()).revision,before.revision);
   }
   e.YASNO_MAPPING_VERIFIED='false';
-  t.mock.method(globalThis,'fetch',()=>{throw new Error('Unverified fallback requested');});
+  const blocked=t.mock.method(globalThis,'fetch',()=>{throw new Error('Unverified fallback requested');});
   await assert.rejects(()=>providerPayload(e));
+  assert.equal(blocked.mock.callCount(),0);
 });
 
 function fallbackNotice(status='EmergencyShutdowns') {

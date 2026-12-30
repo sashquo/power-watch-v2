@@ -12,6 +12,7 @@ internal fun timestamp(value: String?): Long?=runCatching {Instant.parse(value).
 fun currentRun(day: JSONObject?,device: JSONObject?,now: Long): StoryPeriod? {
     val state=effectiveState(device,now)
     if(day==null||state !in listOf("POWER_ON","POWER_OFF"))return null
+    if (day.has("device_id") && device?.has("device_id") == true && day.opt("device_id") != device.opt("device_id")) return null
     val observed=timestamp(device?.optString("last_observed_at"))?:return null
     val all=runCatching {dayStory(day,now).filter {!it.planned}}.getOrDefault(emptyList())
     val last=all.lastOrNull {it.state!="UNKNOWN"}?:return null
@@ -34,23 +35,29 @@ data class DaylightTarget(val at: Long,val from: Long?,val restoring: Boolean,va
 fun daylightTarget(schedule: JSONObject?,device: JSONObject?,day: JSONObject?,now: Long): DaylightTarget? {
     val state=effectiveState(device,now)
     if(state !in listOf("POWER_ON","POWER_OFF")||!planIsFresh(schedule,now))return null
-    val windows=schedule?.optJSONArray("slots")?.objects().orEmpty().filter {it.optString("status")=="ScheduleApplies"}
-        .mapNotNull {s->val a=timestamp(s.optString("start_utc"));val b=timestamp(s.optString("end_utc"));if(a!=null&&b!=null&&b>a)a to b else null}.sortedBy {it.first}
-    val merged=mutableListOf<Pair<Long,Long>>()
-    windows.forEach {p->val last=merged.lastOrNull();if(last!=null&&p.first<=last.second)merged[merged.lastIndex]=last.first to maxOf(p.second,last.second) else merged+=p}
+    val merged = mergedOutageWindows(schedule ?: return null)
     val run=currentRun(day,device,now)
     val observed=timestamp(device?.optString("last_observed_at"))?:return null
+    // A midnight clip of today's timeline is not a new transition. A deadline on
+    // yesterday's plan needs both an uninterrupted episode and a pre-deadline bulletin.
+    val midnight = Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate().atStartOfDay(Kyiv).toInstant().toEpochMilli()
+    val since = timestamp(device?.optString("current_state_since"))
+        ?.takeIf { it > 0 && it < midnight && run?.start == midnight }
+    val published = timestamp(schedule.optString("source_updated_at"))
     val candidate=if(state=="POWER_OFF") {
         // A planned outage ends the preceding window in which power was expected.
         merged.firstOrNull {now>=it.first&&now<it.second}
-            ?:merged.lastOrNull {run!=null&&it.second>run.start&&it.second<=now}
+            ?:merged.lastOrNull { (start, end) ->
+                run != null && end <= now && (end > run.start ||
+                    (since != null && published != null && published <= end && since < end && start < midnight))
+            }
     } else {
         // A restoration after an outage started does not create a spurious missed-off deadline.
         merged.firstOrNull {run!=null&&run.start<it.first&&now>=it.first&&now<it.second}
             ?:merged.firstOrNull {it.first>now}
     }?:return null
     val at=if(state=="POWER_OFF")candidate.second else candidate.first
-    val dates=schedule!!.optJSONArray("days")?.objects().orEmpty().associateBy {it.optString("date_local")}
+    val dates=schedule.optJSONArray("days")?.objects().orEmpty().associateBy {it.optString("date_local")}
     var date=Instant.ofEpochMilli(minOf(now,at)).atZone(Kyiv).toLocalDate()
     val lastDate=Instant.ofEpochMilli(maxOf(now,at)).atZone(Kyiv).toLocalDate()
     while(!date.isAfter(lastDate)) {
@@ -59,7 +66,7 @@ fun daylightTarget(schedule: JSONObject?,device: JSONObject?,day: JSONObject?,no
     }
     val past=now>at
     val confirmed=observed>=at&&run!=null&&run.end>=at
-    val from=if(state=="POWER_OFF")maxOf(candidate.first,run?.start?:candidate.first) else run?.start
+    val from=if(state=="POWER_OFF")maxOf(candidate.first,since ?: run?.start ?: candidate.first) else run?.start
     return DaylightTarget(at,from, state=="POWER_OFF",past&&confirmed,past&&!confirmed)
 }
 

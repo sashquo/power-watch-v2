@@ -69,12 +69,15 @@ test('Viewer token can read status but cannot POST sensor events', async () => {
   assert.equal(postResponse.status,401);
 });
 
-test('Viewer token equal to sensor token is rejected as viewer-only credential', async () => {
-  const env = {DB:new FakeDB(), DEVICE_TOKEN:TOKEN, VIEWER_TOKEN:TOKEN};
-  const res = await handler.fetch(new Request('https://example.test/v1/status', {
-    headers:{Authorization:'Bearer wrong-token'}
-  }),env);
-  assert.equal(res.status,401);
+test('Legacy role with a shared token cannot impersonate a distinct viewer', async () => {
+  const env={DB:new FakeDB(),DEVICE_TOKEN:TOKEN,VIEWER_TOKEN:TOKEN,ENABLE_LEGACY_VIEWER:'true'};
+  const call=token=>handler.fetch(new Request('https://example.test/v1/status',{headers:{Authorization:'Bearer '+token}}),env);
+  assert.equal((await call(TOKEN)).status,503);
+  env.DEVICE_TOKEN='different';
+  assert.equal((await call('wrong-token')).status,401);
+  assert.equal((await call(TOKEN)).status,200);
+  env.ENABLE_LEGACY_VIEWER='false';
+  assert.equal((await call(TOKEN)).status,401);
 });
 test('Full 50-event offline batch fits D1 query and parameter limits',async()=>{
   const db=new FakeDB(),events=Array.from({length:50},(_,i)=>sample({kind:i===0?'startup':'heartbeat',observed:new Date(Date.now()-(50-i)*5*60_000).toISOString()}));

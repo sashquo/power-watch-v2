@@ -1,37 +1,121 @@
-import {writeFileSync} from 'node:fs';
-const ref=name=>({$ref:'#/components/schemas/'+name});
-const text={type:'string'},time={type:'string',format:'date-time'},nullable={type:['number','null'],minimum:0};
-const object=properties=>({type:'object',properties});
-const errors={};for(const [code,name] of [[400,'invalid_json'],[401,'unauthorized'],[413,'payload_too_large'],[422,'invalid_events'],[429,'rate_limited'],[500,'internal_error']])errors[code]={description:name,content:{'application/json':{schema:ref('Error'),example:{error:name}}}};
-const reply=schema=>({...errors,200:{description:'Success',content:{'application/json':{schema}}}});
-const param=(name,schema,required=false,location='query')=>({name,in:location,required,schema});
-const get=(summary,schema,parameters=[])=>({summary,parameters,responses:reply(schema)});
-const post=(summary,input,output,code=200)=>({summary,requestBody:{required:true,content:{'application/json':{schema:input}}},responses:{...errors,[code]:{description:'Success',content:{'application/json':{schema:output}}}}});
-const preferences={type:'object',additionalProperties:false,minProperties:1,properties:Object.fromEntries(['power','planned_start','planned_end','schedule','sensor'].map(k=>[k,{type:'boolean'}]))};
-const interval=object({start:time,end:time,state:{enum:['POWER_ON','POWER_OFF','UNKNOWN']},confidence:{enum:['inferred','unknown']}});
-const planned=object({id:text,date_local:{type:'string',format:'date'},start_utc:time,end_utc:time,status:{enum:['ScheduleApplies','WaitingForSchedule','EmergencyShutdowns']},source:text});
-const timeline=object({api_version:{const:1},date_local:{type:'string',format:'date'},timezone:{const:'Europe/Kyiv'},device_id:text,start:time,end:time,measured_until:time,segments:{type:'array',items:ref('Segment')},planned:{type:'array',items:ref('PlannedSlot')},schedule_state:text,day_status:{type:['string','null']},revision:{type:['string','null']},actual_outage_minutes:nullable,planned_outage_minutes:nullable,observed_minutes:{type:'number'},unknown_minutes:{type:'number'},outage_count:{type:'integer'},longest_outage_minutes:{type:'number'},planned_overlap_minutes:nullable,unplanned_observed_minutes:nullable});
-const device=object({device_id:text,last_known_state:{enum:['POWER_ON','POWER_OFF']},effective_state:{enum:['POWER_ON','POWER_OFF','UNKNOWN']},last_observed_at:time,last_received_at:time,last_transition_at:{type:['string','null'],format:'date-time'},battery_percent:nullable});
-const event=object({event_id:{type:'string',format:'uuid'},device_id:{type:'string',pattern:'^[a-zA-Z0-9_-]{1,64}$'},kind:{enum:['startup','heartbeat','transition']},state:{enum:['POWER_ON','POWER_OFF']},observed_at:time,battery_percent:{type:'integer',minimum:0,maximum:100},plugged:{type:'integer',minimum:0}});event.required=Object.keys(event.properties);
-const dayParam=param('date',{type:'string',format:'date'}),deviceParam=param('device_id',{type:'string',pattern:'^[a-zA-Z0-9_-]{1,64}$'});
-const pagination=[param('limit',{type:'integer',minimum:1,maximum:100,default:50}),param('cursor',text)];
-const spec={openapi:'3.1.0',info:{title:'Power Watch',version:'0.2.0',description:'Private Sensor/Viewer API. HTTPS only. Pairing returns a 90-day per-install session. Admin and sensor credentials have separate rights. No home address fields. Local HTTP requires explicit development configuration.'},security:[{bearer:[]}],paths:{
- '/health':{get:{...get('Unauthenticated health',object({ok:{type:'boolean'}})),security:[]}},
- '/v1/status':{get:get('Current observation freshness, last transition and schedule ingestion',object({api_version:{const:1},devices:{type:'array',items:ref('Device')},schedule:object({state:text,group:text,last_fetched_at:time,source_updated_at:time,fresh:{type:'boolean'}})}))},
- '/v1/events':{get:get('Cursor-paginated raw sensor history',object({api_version:{const:1},events:{type:'array',items:ref('Event')},next_cursor:{type:['string','null']}}),pagination),post:post('Sensor-only ingest; viewer sessions denied',object({events:{type:'array',minItems:1,maxItems:50,items:ref('Event')}}),object({accepted:{type:'integer'}}))},
- '/v1/schedule':{get:get('Last source response; FRESH is ingestion only, inspect day status',object({state:{enum:['FRESH','STALE','UNAVAILABLE']},timezone:{const:'Europe/Kyiv'},fetched_at:time,source_updated_at:{type:['string','null'],format:'date-time'},source_error:{type:['string','null']},days:{type:'array',items:object({date_local:{type:'string',format:'date'},status:text,source:text})},slots:{type:'array',items:ref('PlannedSlot')}}))},
- '/v1/timeline':{get:get('Clipped Kyiv day, DST and corroborated observation intervals',ref('Timeline'),[dayParam,deviceParam,param('If-None-Match',text,false,'header')])},
- '/v1/summary':{get:get('Today by default; timeline metrics plus legacy device fields',ref('Timeline'),[dayParam,deviceParam])},
- '/v1/analytics':{get:get('Inclusive range up to 31 days; UNKNOWN excluded',object({api_version:{const:1},timezone:text,device_id:text,from:{type:'string',format:'date'},to:{type:'string',format:'date'},days:{type:'array',items:ref('Timeline')},totals:object({actual_outage_minutes:nullable,observed_minutes:{type:'number'},unknown_minutes:{type:'number'},outage_count:{type:'integer'},longest_outage_minutes:{type:'number'},planned_overlap_minutes:nullable,unplanned_observed_minutes:nullable})}),[param('from',{type:'string',format:'date'},true),param('to',{type:'string',format:'date'},true),deviceParam])},
- '/v1/schedule/revisions':{get:get('Cursor-paginated immutable revision occurrences; repeated content can have different IDs',object({api_version:{const:1},revisions:{type:'array',items:object({id:text,content_hash:text,fetched_at:time,source:text,days:{type:'array',items:object({date_local:text,status:text})}})},next_cursor:{type:['string','null']}}),pagination)},
- '/v1/admin/pairing-code':{post:{summary:'ADMIN_TOKEN only; generate one-use 10-minute code',responses:{...errors,201:{description:'Created',content:{'application/json':{schema:object({code:{type:'string',minLength:64,maxLength:64},expires_at:time})}}}}}},
- '/v1/viewer/pair':{post:{...post('Redeem one-time code; old sessions of same installation revoked',object({code:{type:'string',minLength:64,maxLength:64},installation_id:{type:'string',format:'uuid'}}),object({api_version:{const:1},token:{type:'string',minLength:64,maxLength:64},expires_at:time}),201),security:[]}},
- '/v1/viewer/push-token':{post:post('Session-only register FCM token',object({token:{type:'string',minLength:20,maxLength:4096}}),object({registered:{type:'boolean'}})),delete:{summary:'Unregister FCM token',responses:reply(object({registered:{type:'boolean'}}))}},
- '/v1/viewer/preferences':{get:get('Session-only preferences and push setup',object({preferences:ref('Preferences'),expires_at:time,push_registered:{type:'boolean'},fcm_configured:{type:'boolean'}})),patch:post('Session-only patch allowed boolean settings',ref('Preferences'),object({preferences:ref('Preferences')}))},
- '/v1/viewer/session':{delete:{summary:'Revoke current session and registration',responses:reply(object({revoked:{type:'boolean'}}))}},
- '/v1/admin/schedule':{post:post('ADMIN_TOKEN only; explicitly verified manual source, 30-minute ingestion validity',object({verified:{const:true},days:{type:'array',minItems:1,maxItems:7,items:object({date_local:{type:'string',format:'date'},status:{enum:['ScheduleApplies','WaitingForSchedule','EmergencyShutdowns']},slots:{type:'array',maxItems:48,items:object({start_utc:time,end_utc:time})}})}}),object({revision:text,days:{type:'integer'},source:{const:'MANUAL'},expires_at:time}),201)}
-},components:{securitySchemes:{bearer:{type:'http',scheme:'bearer',description:'Use per-install viewer session for reads and viewer routes; DEVICE_TOKEN for sensor ingest; ADMIN_TOKEN for admin routes.'}},schemas:{Error:object({error:text}),Event:event,Device:device,Segment:interval,PlannedSlot:planned,Timeline:timeline,Preferences:preferences}}};
-timeline.properties.schedule_fetched_at={type:['string','null'],format:'date-time'};
-for(const path of ['/v1/timeline','/v1/summary']) {spec.paths[path].get.responses[304]={description:'Unchanged',headers:{ETag:{schema:text}}};spec.paths[path].get.responses[200].headers={ETag:{schema:text},'Cache-Control':{schema:text}};}
-writeFileSync(new URL('../../docs/openapi.json',import.meta.url),JSON.stringify(spec,null,2)+'\n');
-console.log('OpenAPI document generated.');
+// docs/openapi.json is the canonical document. Never reconstruct it from a
+// partial route list. The inventory only protects against accidental deletion.
+import {readFileSync, writeFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import assert from 'node:assert/strict';
+
+const inventory = {
+  get: ['health', 'v1/status', 'v1/events', 'v1/schedule', 'v1/timeline', 'v1/summary', 'v1/analytics',
+    'v1/schedule/revisions', 'v1/schedule/archive', 'v1/schedule/stability', 'v1/changes', 'v1/changes/{id}',
+    'v1/energy', 'v1/viewer/preferences', 'v1/viewer/location', 'internal/ecoflow/mqtt-credentials',
+    ...['status','telemetry','history','events','analytics','autonomy','studio','studio/live','studio/ac']
+      .map(route => 'v1/ecoflow/' + route)],
+  post: ['v1/events', 'v1/admin/pairing-code', 'v1/admin/schedule', 'v1/viewer/pair', 'v1/viewer/push-token',
+    'v1/viewer/test-push', 'v1/viewer/address-lookup', 'internal/ecoflow/relay', 'internal/ecoflow/live',
+    'internal/ecoflow/ingest'],
+  patch: ['v1/viewer/location', 'v1/viewer/preferences'],
+  delete: ['v1/viewer/session', 'v1/viewer/push-token']
+};
+
+export function resolveRef(spec, ref) {
+  assert.ok(typeof ref === 'string' && ref.startsWith('#/'), 'Expected local reference: ' + ref);
+  return ref.slice(2).split('/').reduce((value, part) => {
+    const key = decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~');
+    assert.ok(value && Object.hasOwn(value, key), 'Unresolved reference: ' + ref);
+    return value[key];
+  }, spec);
+}
+
+function visit(spec, value, location) {
+  if (!value || typeof value !== 'object') return;
+  if (Object.hasOwn(value, '$ref')) resolveRef(spec, value.$ref);
+  if (Array.isArray(value.required) && value.properties) {
+    for (const key of value.required) {
+      assert.ok(Object.hasOwn(value.properties, key), location + ' missing property ' + key);
+    }
+  }
+  for (const [name, child] of Object.entries(value)) visit(spec, child, location + '/' + name);
+}
+
+function checkSecurity(spec, entries, name) {
+  assert.ok(Array.isArray(entries), name + ' missing security');
+  for (const entry of entries) {
+    for (const key of Object.keys(entry)) {
+      assert.ok(Object.hasOwn(spec.components.securitySchemes, key), name + ' unknown security ' + key);
+    }
+  }
+}
+
+// Project invariants, intentionally narrower than a full OpenAPI linter.
+export function validate(spec) {
+  assert.match(spec.openapi, /^3\.1\./);
+  assert.ok(spec.info.title && spec.info.version);
+  visit(spec, spec, '#');
+  checkSecurity(spec, spec.security, 'Default');
+  for (const [method, paths] of Object.entries(inventory)) {
+    for (const path of paths) assert.ok(spec.paths['/' + path]?.[method], 'Missing ' + method + ' /' + path);
+  }
+  for (const [path, item] of Object.entries(spec.paths)) {
+    if (path.startsWith('x-')) continue;
+    assert.ok(path.startsWith('/'), 'Invalid path ' + path);
+    for (const [method, operation] of Object.entries(item)) {
+      if (!['get','post','patch','delete','head','options','put','trace'].includes(method)) continue;
+      const name = method + ' ' + path;
+      checkSecurity(spec, operation.security ?? spec.security, name);
+      const params = new Set();
+      for (const param of [...(item.parameters ?? []), ...(operation.parameters ?? [])]) {
+        const key = param.in + ':' + param.name;
+        assert.ok(param.name && param.schema && !params.has(key), name + ' invalid parameter ' + key);
+        params.add(key);
+        if (param.in === 'path') assert.ok(param.required && path.includes('{' + param.name + '}'), name);
+      }
+      for (const [, key] of path.matchAll(/\{([^}]+)\}/g)) {
+        assert.ok(params.has('path:' + key), name + ' missing parameter ' + key);
+      }
+      if (['post','patch'].includes(method) && path !== '/v1/admin/pairing-code') {
+        const body = operation.requestBody;
+        assert.ok(body?.required && body.content['application/json']?.schema, name + ' missing JSON body');
+        assert.ok(body['x-max-bytes'] > 0 && operation.responses[413], name + ' missing size limit');
+      }
+      const codes = Object.keys(operation.responses);
+      assert.ok(codes.some(code => /^2\d\d$/.test(code)), name + ' missing success');
+      for (const code of codes) {
+        if (code.startsWith('x-')) continue;
+        const response = operation.responses[code];
+        assert.ok(/^[1-5]\d\d$/.test(code) && response.description, name + ' invalid response ' + code);
+        if (['204','304'].includes(code)) assert.ok(!response.content, name + ' unexpected response body');
+        else assert.ok(response.content?.['application/json']?.schema, name + ' missing JSON response ' + code);
+      }
+    }
+  }
+}
+
+export function formatDocument(input) {
+  const spec = JSON.parse(input);
+  // JSON.parse keeps only the last occurrence. Check object keys in the
+  // original valid JSON before formatting can silently erase an operation.
+  const keys = [];
+  for (const [token] of input.matchAll(/"(?:\\.|[^"\\])*"\s*:?|[{}]/g)) {
+    if (token === '{') keys.push(new Set());
+    else if (token === '}') keys.pop();
+    else if (token.endsWith(':')) {
+      const key = JSON.parse(token.slice(0, -1));
+      assert.ok(!keys.at(-1).has(key), 'Duplicate key ' + key);
+      keys.at(-1).add(key);
+    }
+  }
+  validate(spec);
+  return JSON.stringify(spec, null, 2) + '\n';
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const file = new URL('../../docs/openapi.json', import.meta.url);
+  const input = readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+  const output = formatDocument(input);
+  if (process.argv.includes('--check')) {
+    if (input !== output) throw new Error('Run node scripts/openapi.mjs to normalize docs/openapi.json');
+  } else if (input !== output) {
+    writeFileSync(file, output);
+  }
+  console.log('OpenAPI contract checked.');
+}

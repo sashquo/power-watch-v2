@@ -7,6 +7,18 @@ import org.junit.Test
 import java.time.LocalDate
 
 class DashboardDayTest {
+    @Test fun coldStartAllowsNotificationDetailsButRejectsAnotherScopeOrNewerStatus() {
+        val start = ViewerState(connected = true, deviceId = "A", group = "TEST", selectedDate = "2026-12-08")
+        val detail = start.copy(changeDetail = JSONObject().put("id", "TEST-old"))
+        assertTrue(detail.acceptsRestore(start))
+        assertFalse(detail.copy(status = JSONObject()).acceptsRestore(start))
+        assertFalse(detail.copy(deviceId = "B").acceptsRestore(start))
+        assertFalse(detail.copy(group = "OTHER").acceptsRestore(start))
+        assertFalse(detail.copy(connected = false).acceptsRestore(start))
+        assertFalse(detail.copy(server = "https://example.invalid").acceptsRestore(start))
+        assertFalse(detail.copy(selectedDate = "2026-12-09").acceptsRestore(start))
+    }
+
     private val date = LocalDate.parse("2026-12-08")
     private fun at(hour: Int, minute: Int = 0, day: LocalDate = date) =
         day.atTime(hour, minute).atZone(Kyiv).toInstant()
@@ -180,5 +192,16 @@ class DashboardDayTest {
         assertEquals(observed - at(13, 33).toEpochMilli(), arc.outage)
         assertEquals("UNKNOWN", arc.actual.last().state)
         assertEquals(now, arc.actual.last().end)
+    }
+
+    @Test fun anotherDeviceNeverBecomesTheCurrentObservationOrTheMeasuredPeriod() {
+        val s = fixture(16, "POWER_OFF")
+        val now = at(16).toEpochMilli()
+        val d = s.status!!.getJSONArray("devices").getJSONObject(0)
+        val foreign = s.timeline!!.put("device_id","OTHER")
+        val day = dashboardDay(homePlanDay(s.schedule,date,now),foreign,d,now)
+        assertFalse(day.hasMeasurements)
+        assertNull(day.run)
+        assertNull(currentRun(foreign,d,now))
     }
 }

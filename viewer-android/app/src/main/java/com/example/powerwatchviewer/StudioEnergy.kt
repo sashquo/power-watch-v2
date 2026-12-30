@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -183,7 +184,7 @@ internal fun rememberStudioEnergy(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current.applicationContext
     // Re-pairing against the same origin must clear the previous grant immediately.
-    var generation by remember { mutableStateOf(0) }
+    var generation by remember { mutableIntStateOf(0) }
     DisposableEffect(context) {
         val prefs = context.getSharedPreferences("secure", Context.MODE_PRIVATE)
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->

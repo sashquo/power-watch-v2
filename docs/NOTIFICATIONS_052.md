@@ -1,4 +1,6 @@
-# Backend 0.5.2 — actual push context
+# Архів · Backend 0.5.2 — actual push context
+
+> Документ описує попередню версію. Чинні умови й час сповіщень наведені в [плані приймання](TEST_PLAN.md), порядок оновлення — в [інструкції](RUNBOOK_V2.md).
 
 Viewer 0.5.1 and Sensor stay unchanged. Keep the factual red/green title. Add one short body with the next relevant confirmed plan boundary: OFF → end of the currently active merged planned outage; ON → first strictly future planned start (skip the current window after early restoration). Show HH:mm today, “завтра” tomorrow, otherwise explicit date, in Europe/Kyiv. No minute countdown or humor.
 

@@ -62,7 +62,7 @@ async function observationId(deviceId,source,observedAt,wireId,online,retained,p
 
 export async function ingestEcoFlow(db,{
   deviceId,model='DELTA 3 Max',source,observedAt,receivedAt=Date.now(),payload,fields,online=null,timestampBasis='received',
-  retained=false,eventId=null
+  retained=false,eventId=null,requireProjection=false
 }) {
   expectSlug(deviceId);
   if (typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,79}$/.test(model) || model.trim() !== model ||
@@ -84,16 +84,26 @@ export async function ingestEcoFlow(db,{
   const fieldsText=projectionOmitted ? '{}' : projected;
   const effectiveOnline=retained || projectionOmitted || online === null ? null : Number(online);
   const id=await observationId(deviceId,source,observed,eventId,effectiveOnline,retained,payloadText,fieldsText);
+  // Hold the next patch until the previous revision has a corresponding
+  // state. The check and insert must be in the same D1 transaction.
+  const guard = 'NOT EXISTS(SELECT 1 FROM ecoflow_latest l LEFT JOIN ecoflow_state s ON s.device_id=l.device_id '+
+    'WHERE l.device_id=? AND l.revision>COALESCE(s.revision,0))';
   const [,snapshot]=await db.batch([
     db.prepare(
       'INSERT INTO ecoflow_devices(device_id,model,created_at) VALUES(?,?,?) '+
       'ON CONFLICT(device_id) DO UPDATE SET model=excluded.model WHERE ecoflow_devices.model<>excluded.model'
     ).bind(deviceId,model,received),
-    db.prepare('INSERT INTO ecoflow_telemetry(id,device_id,source,observed_at,received_at,timestamp_basis,online,retained,fields_json) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING')
-      .bind(id,deviceId,source,observed,received,timestampBasis,effectiveOnline,Number(retained),fieldsText),
+    db.prepare('INSERT INTO ecoflow_telemetry(id,device_id,source,observed_at,received_at,timestamp_basis,online,retained,fields_json) '+
+      'SELECT ?,?,?,?,?,?,?,?,? WHERE '+(requireProjection ? guard : 'TRUE')+' ON CONFLICT DO NOTHING')
+      .bind(id,deviceId,source,observed,received,timestampBasis,effectiveOnline,Number(retained),fieldsText,
+        ...(requireProjection?[deviceId]:[])),
     db.prepare('INSERT INTO ecoflow_raw_payloads(id,received_at,payload_json) SELECT id,received_at,? FROM ecoflow_telemetry WHERE id=? AND received_at=? ON CONFLICT DO NOTHING')
       .bind(payloadText,id,received)
   ]);
+  if (requireProjection && !snapshot.meta.changes &&
+      !await db.prepare('SELECT 1 FROM ecoflow_telemetry WHERE id=?').bind(id).first()) {
+    return {id,inserted:false,blocked:true};
+  }
   return {id,inserted:snapshot.meta.changes>0,...(projectionOmitted ? {projectionOmitted:true} : {})};
 }
 
@@ -116,9 +126,11 @@ function readCursor(value,id,kind) {
   try {
     if (typeof value !== 'string' || value.length > 512 || !/^[a-zA-Z0-9_-]+$/.test(value)) throw new Error();
     const context=JSON.parse(atob(value.replaceAll('-','+').replaceAll('_','/')));
-    if (!Array.isArray(context) || context.length !== (kind==='history'?5:4) || context[0] !== kind || context[1] !== id ||
+    if (!Array.isArray(context) || (context.length!==5 && !(kind==='events' && context.length===4)) ||
+        context[0] !== kind || context[1] !== id ||
         typeof context[3] !== 'string' || !/^[a-zA-Z0-9:_-]{1,192}$/.test(context[3])) throw new Error();
-    return {at:isoUtc(context[2]),id:context[3],receivedAt:kind==='history'?isoUtc(context[4]):null};
+    return {at:isoUtc(context[2]),id:context[3],receivedAt:kind==='history'?isoUtc(context[4]):null,
+      revision:kind==='events' ? boundInt(context[4] ?? Number(context[3].split(':')[2]),1,Number.MAX_SAFE_INTEGER) : null};
   } catch {throw new Error('invalid_ecoflow_cursor');}
 }
 
@@ -141,7 +153,7 @@ function pageResult(rows,limit,id,kind,clock,map) {
   const items=rows.slice(0,limit);
   const last=items.at(-1);
   const next_cursor = rows.length > limit && last
-    ? btoa(JSON.stringify([kind,id,last[clock],last.id,...(kind==='history'?[last.received_at]:[])]))
+    ? btoa(JSON.stringify([kind,id,last[clock],last.id,kind==='history'?last.received_at:last.revision]))
       .replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
     : null;
   return {items:items.map(map),next_cursor};
@@ -167,8 +179,8 @@ export async function readEcoFlowEvents(db,id,{from,to,limit=50,cursor=null}={})
   const {start,end}=range(from,to,366*DAY);
   const after=readCursor(cursor,id,'events');
   const {results}=await db.prepare('SELECT * FROM ecoflow_events WHERE device_id=? AND at>=? AND at<? '+
-    (after?'AND (at,id)<(?,?) ':'')+'ORDER BY at DESC,id DESC LIMIT ?')
-    .bind(id,start,end,...(after?[after.at,after.id]:[]),limit+1).all();
+    (after?'AND (at,revision,id)<(?,?,?) ':'')+'ORDER BY at DESC,revision DESC,id DESC LIMIT ?')
+    .bind(id,start,end,...(after?[after.at,after.revision,after.id]:[]),limit+1).all();
   return pageResult(results,limit,id,'events','at',row=>row);
 }
 
@@ -256,7 +268,7 @@ export async function deferEcoFlowJob(db,name,{until}={}) {
   ).bind(name,Date.parse(isoUtc(until))).run();
 }
 
-export async function loadEcoFlowAggregationWindow(db,id,{from,to,lookbackMs=15*60*SECOND,lookaheadMs=0,limit=4000}={}) {
+export async function loadEcoFlowAggregationWindow(db,id,{from,to,lookbackMs=15*60*SECOND,lookaheadMs=0,limit=4500}={}) {
   expectSlug(id);
   boundInt(limit,1,4500);
   boundInt(lookbackMs,0,HOUR);
@@ -323,8 +335,17 @@ export async function pruneEcoFlow(db,{now=Date.now(),limit=1000,...override}={}
     ['ecoflow_aggregates','bucket_start',options.aggregateDays],
     ['ecoflow_dirty_hours','bucket_start',options.historyDays]
   ];
-  const results=await db.batch(tables.map(([table,column,days])=>db.prepare(
+  const deletes=tables.map(([table,column,days])=>db.prepare(
     'DELETE FROM '+table+' WHERE rowid IN (SELECT rowid FROM '+table+' WHERE '+column+'<? ORDER BY '+column+' LIMIT ?)'
-  ).bind(isoUtc(time-boundInt(days,1,3650)*DAY),limit)));
+  ).bind(isoUtc(time-boundInt(days,1,3650)*DAY),limit));
+  // Filter the current row atomically. Never replace a concurrent field update
+  // with an older copy read by the cron job.
+  const cutoff=isoUtc(time-options.historyDays*DAY);
+  deletes.push(db.prepare(`UPDATE ecoflow_latest SET fields_json=(
+    SELECT json_group_object(key,json(value)) FROM json_each(ecoflow_latest.fields_json)
+    WHERE json_extract(value,'$.observed_at')>=?)
+    WHERE EXISTS (SELECT 1 FROM json_each(ecoflow_latest.fields_json)
+      WHERE json_extract(value,'$.observed_at')<?)`).bind(cutoff,cutoff));
+  const results=await db.batch(deletes);
   return Object.fromEntries(tables.map(([table],index)=>[table,results[index].meta.changes]));
 }

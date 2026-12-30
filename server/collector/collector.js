@@ -32,7 +32,9 @@ export function configFromEnv(env) {
     ?? ('pw-' + createHash('sha256').update(worker.origin + '/' + serial).digest('hex').slice(0, 20));
   if (!validEcoFlowSerial(serial) || typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)
       || !/^[A-Za-z0-9_-]{1,23}$/.test(clientId)) throw new Error('invalid_collector_credentials');
-  return {worker:worker.origin, serial, token, clientId, spool:resolve(env.ECOFLOW_SPOOL_PATH || 'ecoflow-spool.sqlite')};
+  const spoolScope = createHash('sha256').update(JSON.stringify(['official',1,worker.origin,serial])).digest('hex');
+  return {worker:worker.origin, serial, token, clientId, spoolScope,
+    spool:resolve(env.ECOFLOW_SPOOL_PATH || `ecoflow-official-${spoolScope}.sqlite`)};
 }
 
 class BridgeError extends Error {
@@ -92,7 +94,14 @@ export function makeWorkerClient(config, fetchImpl = fetch, now = Date.now) {
           }
           return {id, observed_at, metrics, extra, online};
         }),
-      }) : '{"samples":[' + rows.map(row => row.sample_json).join(',') + ']}';
+      }) : JSON.stringify({samples:rows.map(row => {
+        const {spool_scope, ...sample} = JSON.parse(row.sample_json);
+        if (!config.spoolScope || spool_scope !== config.spoolScope ||
+            sample.serial !== config.serial || sample.source !== 'mqtt') {
+          throw new BridgeError('official_spool_scope_mismatch');
+        }
+        return sample;
+      })});
       const response = await request(relay ? '/internal/ecoflow/relay' : '/internal/ecoflow/ingest', signal, body);
       if (response?.accepted !== rows.length) throw new BridgeError('worker_invalid_ack');
     },
@@ -191,6 +200,7 @@ export function mqttSession({config, broker, spool, signal, log, connect, now = 
         const {sample, packetInfo, issue} = relay
           ? relaySampleFromPacket(config, packet, now())
           : sampleFromPacket(config.serial, channel, packet, now());
+        if (!relay) sample.spool_scope = config.spoolScope;
         const result = spool.append(sample, packetInfo, issue);
         if (result !== 'queued' && result !== 'duplicate') {
           log('spool_packet_quarantined', {code:result,limit:SAMPLE_BYTES});

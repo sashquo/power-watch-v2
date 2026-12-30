@@ -11,13 +11,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    private val connectionWorker = Executors.newSingleThreadExecutor()
     private lateinit var screen: SensorScreen
     private lateinit var network: SensorNetwork
     private lateinit var outbox: Outbox
@@ -98,6 +97,7 @@ class MainActivity : Activity() {
         ui.removeCallbacksAndMessages(null)
         io.execute { outbox.close() }
         io.shutdown()
+        connectionWorker.shutdown()
         super.onDestroy()
     }
 
@@ -128,10 +128,15 @@ class MainActivity : Activity() {
             .setMessage(description)
             .setNegativeButton("Скасувати", null)
             .setPositiveButton("Підтвердити") { _, _ ->
-                if (!Settings.setGridSensing(this,enabled)) {
-                    screen.showConnectionMessage("Не вдалося зберегти режим живлення.")
+                io.execute {
+                    val saved = Settings.setGridSensing(this, enabled)
+                    ui.post {
+                        if (isDestroyed) return@post
+                        if (!saved) android.widget.Toast.makeText(this, "Не вдалося зберегти режим живлення.",
+                            android.widget.Toast.LENGTH_LONG).show()
+                        refresh()
+                    }
                 }
-                refresh()
             }.show()
     }
 
@@ -158,15 +163,18 @@ class MainActivity : Activity() {
     }
 
     internal fun saveEcoFlowRelay(source: String, token: String) {
+        val selection = EcoFlowRelay.selectionRevision(this)
         io.execute {
-            val stored = runCatching { EcoFlowRelay.configure(this,source,token) }.isSuccess
+            val stored = runCatching { EcoFlowRelay.configure(this, source, token, selection) }.isSuccess
+            if (selection != EcoFlowRelay.selectionRevision(this)) return@execute
             Settings.prefs(this).edit().putString(EcoFlowMonitorService.DELIVERY,
                 if (stored) "Ключ телеметрії збережено" else "Перевір назву джерела та ключ телеметрії").apply()
             ui.post {
                 if (!isDestroyed) {
                     ecoFlowSetup?.refresh()
                     if (stored && visible && Settings.prefs(this).contains(EcoFlowMonitorService.ADDRESS)) {
-                        EcoFlowMonitorService.start(this,once = true)
+                        EcoFlowUploadJob.resume(this)
+                        EcoFlowMonitorService.start(this, once = true)
                     }
                     refresh()
                 }
@@ -177,7 +185,7 @@ class MainActivity : Activity() {
     private fun startMonitor(action: String? = null): Boolean {
         if (action == null) starting = true
         return runCatching {
-            startForegroundService(Intent(this, MonitorService::class.java).setAction(action))
+            checkNotNull(startForegroundService(Intent(this, MonitorService::class.java).setAction(action)))
             if (action == null) ui.postDelayed({ starting = false; if (visible) refresh() }, 3_000)
             true
         }.getOrElse {
@@ -194,7 +202,8 @@ class MainActivity : Activity() {
         val preferences = Settings.prefs(this)
         if (!startMonitor(MonitorService.SEND_NOW)) {
             preferences.edit().putString("manual_status", "failed")
-                .putString("manual_message", "Android не дозволив запустити відправку.").apply()
+                .putString("manual_message", "Android не дозволив запустити надсилання.")
+                .putString("manual_finished_at", Instant.now().toString()).apply()
             manualTappedAt = null
         }
         ui.postDelayed({
@@ -208,36 +217,38 @@ class MainActivity : Activity() {
 
     private fun saveConnection(url: String, key: String) {
         if (saving) return
+        val previous = Settings.url(this)
+        if (previous.isNotBlank() && SensorConfig.originOf(url) != null && !SensorConfig.sameOrigin(previous, url)) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Змінити сервер?")
+                .setMessage("Нові записи підуть на ${SensorConfig.originOf(url)}. Попередні залишаться прив’язані до старого сервера.")
+                .setNegativeButton("Скасувати", null)
+                .setPositiveButton("Перевірити") { _, _ -> verifyConnection(url, key) }
+                .show()
+        } else verifyConnection(url, key)
+    }
+
+    private fun verifyConnection(url: String, key: String) {
+        if (saving) return
         saving = true
-        screen.showConnectionMessage("Зберігаємо налаштування…")
-        io.execute {
-            val input = runCatching { Settings.saveConnection(this, url, key) }
-            val candidate = input.getOrNull()
-            val saved = candidate != null
-            if (saved) configured = true
-            ui.post {
-                if (isDestroyed) return@post
-                if (!saved) {
-                    screen.showConnectionMessage((input.exceptionOrNull() as? IllegalArgumentException)?.message
-                        ?: "Не вдалося зберегти ключ.")
-                    saving = false
-                    return@post
-                }
-                screen.showConnectionMessage("Збережено. Перевіряємо сервер…", saved = true)
-                if (visible && Settings.enabled(this)) startMonitor()
+        screen.showConnectionMessage("Перевіряємо підключення…")
+        connectionWorker.execute {
+            val result = try {
+                Settings.verifyConnection(this, url, key)
+            } catch (error: IllegalArgumentException) {
+                Settings.Verification(false, error.message ?: "Перевір адресу й ключ.")
+            } catch (error: java.io.IOException) {
+                Settings.Verification(false, SensorTransport.failureMessage(error))
+            } catch (_: Exception) {
+                Settings.Verification(false, "Не вдалося зберегти підключення.")
             }
-            if (saved) {
-                checkNotNull(candidate)
-                val result = runCatching { SensorTransport.probe(candidate) }
-                    .getOrElse { SensorTransport.failureMessage(it as? Exception ?: IllegalStateException()) }
-                Settings.prefs(this).edit().putString("probe_status", result).apply()
-                ui.post {
-                    saving = false
-                    if (!isDestroyed) {
-                        screen.showConnectionMessage(result)
-                        refresh()
-                    }
-                }
+            configured = Settings.connection(this) != null
+            ui.post {
+                saving = false
+                if (isDestroyed) return@post
+                screen.showConnectionMessage(result.message, saved = result.saved)
+                if (result.saved && visible && Settings.enabled(this)) startMonitor()
+                refresh()
             }
         }
     }
@@ -304,9 +315,10 @@ class MainActivity : Activity() {
             val details = preferences.getString("capture_issue", null) ?: when {
                 waiting && !MonitorService.manualInProgress -> "Готуємо нове спостереження…"
                 lastManual == "sending" && !waiting -> "Відправку було перервано. Перевір чергу."
-                lastManual == "sending" || lastManual == "failed" -> preferences.getString("manual_message", "")
-                lastManual == "queued" && (preferences.getString("manual_finished_at", "").orEmpty() >=
-                    preferences.getString("last_sent", "").orEmpty()) -> preferences.getString("manual_message", "")
+                lastManual == "sending" -> preferences.getString("manual_message", "")
+                (lastManual == "failed" || lastManual == "queued") &&
+                    showManualResult(finishedAt, preferences.getString("last_sent", null)) ->
+                    preferences.getString("manual_message", "")
                 lastManual == "sent" && finishedSinceTap -> preferences.getString("manual_message", "")
                 else -> preferences.getString("report", "Сервер ще не підтвердив записи.")
             }
@@ -333,7 +345,10 @@ class MainActivity : Activity() {
                 measuredAt = if (gridSensing) timeLabel(lastCapture) else "—",
                 acknowledgedAt = timeLabel(preferences.getString("last_sent", null)),
                 lastAttemptAt = timeLabel(preferences.getString("last_attempt", null)),
-                delivery = details.orEmpty(),
+                delivery = details.orEmpty() + runCatching {
+                    val rejected = outbox.rejectedCount()
+                    if (rejected > 0) " Відкладено для перевірки: $rejected. Перевір дату й час." else ""
+                }.getOrDefault(""),
                 sending = waiting,
                 configured = configured,
                 powerSource = reading?.source ?: "—",
@@ -356,27 +371,17 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun ecoFlowSummary(): String {
+    internal fun ecoFlowSummary(): String {
         val prefs = Settings.prefs(this)
         val status = prefs.getString(EcoFlowMonitorService.STATUS, "Станцію ще не вибрано").orEmpty()
         val observed = prefs.getLong(EcoFlowMonitorService.OBSERVED, 0)
         val percent = prefs.getInt(EcoFlowMonitorService.PERCENT,-1)
-        if (percent !in 0..100 || observed <= 0) return status
-        val time = timeLabel(EcoFlowMonitorService.timeLabel(observed))
-        return if (System.currentTimeMillis() - observed in 0L..EcoFlowMonitorService.FRESH_MS &&
-            status == EcoFlowMonitorService.CHARGE_READ) {
-            "$percent% · $time"
-        } else "$status · останній замір $percent% · $time"
+        return stationSummary(status, observed, percent, System.currentTimeMillis())
     }
-
-    private fun timeLabel(iso: String?): String =
-        iso?.let { runCatching { Instant.parse(it).atZone(DISPLAY_ZONE).format(DISPLAY_TIME) }.getOrNull() } ?: "—"
 
     private companion object {
         const val IMPORT_REQUEST = 201
         const val NOTIFICATIONS_REQUEST = 101
         const val ECOFLOW_BLE_REQUEST = 102
-        val DISPLAY_ZONE: ZoneId = ZoneId.of("Europe/Kyiv")
-        val DISPLAY_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM · HH:mm:ss")
     }
 }

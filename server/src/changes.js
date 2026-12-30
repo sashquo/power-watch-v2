@@ -1,26 +1,26 @@
 import {smartChange} from './smart-message.js';
 import {canonicalPlan,compareVersions,changeText,substantive} from './change-math.js';
 import {hash} from './security.js';
-import {kyivDate} from './schedule.js';
+import {archivedPlan,kyivDate} from './schedule.js';
 import {validDate,dayBounds,nextDate,loadRange,loadTimeline} from './analytics.js';
 import {comparePlan} from './comparison.js';
 import {groupRevisionsForRange} from './locations.js';
 import {activeDevices} from './notification-policy.js';
 import {gridPrimary, GRID_ID} from './grid.js';
 const iso=()=>new Date().toISOString();
-const parsed=row=>({days:JSON.parse(row.days_json),slots:JSON.parse(row.slots_json)});
 const groupFor=env=>env.SCHEDULE_CONTEXT?.group??(env.YASNO_MAPPING_VERIFIED==='true'?env.YASNO_GROUP:null);
 function changeInsert(env,id,group,at,published,source,previous,diff,legacy=0){return env.DB.prepare('INSERT OR IGNORE INTO schedule_changes(id,group_id,detected_at,published_at,source,previous_revision_id,revision_id,diff_json,legacy) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,group,at,published??null,source,previous,id,JSON.stringify(diff),legacy);}
-export async function recordVersion(env,group,plan,at=iso(),published=null) {
+export async function recordVersion(env,group,plan,at=iso(),published=null,transaction=null) {
   const previous=await env.DB.prepare('SELECT * FROM group_revisions WHERE group_id=? ORDER BY fetched_at DESC,rowid DESC LIMIT 1').bind(group).first();
   const canonical=JSON.stringify(canonicalPlan(plan));
-  if(previous&&JSON.stringify(canonicalPlan(parsed(previous)))===canonical)return previous.id;
+  const previousPlan=archivedPlan(previous);
+  if(previousPlan&&JSON.stringify(canonicalPlan(previousPlan))===canonical)return previous.id;
   const digest=await hash(canonical),id=await hash(`${group}:${previous?.id??'baseline'}:${digest}`),source=plan.days[0]?.source??'YASNO';
-  const diff=compareVersions(previous?parsed(previous):null,plan);
+  const diff=compareVersions(previousPlan,plan);
   const pending=await env.DB.prepare("SELECT n.* FROM notification_log n WHERE n.category='schedule' AND n.canceled_at IS NULL AND n.expires_at>? AND n.revision IN (SELECT id FROM group_revisions WHERE group_id=?) AND NOT EXISTS (SELECT 1 FROM push_delivery p WHERE p.notification_key=n.notification_key AND p.sent_at IS NOT NULL AND p.last_error IS NULL) ORDER BY n.created_at DESC LIMIT 1").bind(iso(),group).first();
   let prior;try{prior=JSON.parse(pending?.context_json??'null')}catch{}
   const grouping=prior?.baseline;
-  const baseline=grouping?prior.baseline:(previous?parsed(previous):null);
+  const baseline=grouping?prior.baseline:previousPlan;
   const deliveryDiff=compareVersions(baseline,plan);
   const assessment=smartChange(deliveryDiff,0);
   const due=assessment?.urgent?iso():grouping?new Date(Date.parse(prior.grouped_at)+180000).toISOString():new Date(Date.now()+180000).toISOString();
@@ -28,13 +28,14 @@ export async function recordVersion(env,group,plan,at=iso(),published=null) {
   if(diff.length)statements.push(changeInsert(env,id,group,at,published,source,previous.id,diff));
   // Group-scoped cancellation covers retries for both default and selected schedules.
   statements.push(env.DB.prepare("UPDATE notification_log SET canceled_at=? WHERE category='schedule' AND canceled_at IS NULL AND notification_key LIKE 'group-schedule:%' AND revision<>? AND revision IN (SELECT id FROM group_revisions WHERE group_id=?)").bind(at,id,group));
-  await env.DB.batch(statements);
   const text=changeText(deliveryDiff,0);
   if(text)console.info(JSON.stringify({type:'push_decision',category:'schedule',reason:assessment?.urgent?'urgent':'grouped',due_at:due,revision:id}));
-  if(text){const key=`group-schedule:${id}`,now=iso();await env.DB.batch([
-    env.DB.prepare('INSERT OR IGNORE INTO notification_log(notification_key,text,created_at,category,revision,expires_at,context_json) VALUES(?,?,?,?,?,?,?)').bind(key,text,now,'schedule',id,new Date(Date.parse(due)+300000).toISOString(),JSON.stringify({group,change_id:id,diff:deliveryDiff,baseline,grouped_at:grouping?prior.grouped_at:now,due_at:due,urgent:assessment?.urgent??false})),
+  if(text){const key=`group-schedule:${id}`,now=iso();statements.push(
+    env.DB.prepare('INSERT OR IGNORE INTO notification_log(notification_key,text,created_at,category,revision,expires_at,context_json) VALUES(?,?,?,?,?,?,?)').bind(key,text,now,'schedule',id,new Date(Date.parse(due)+300000).toISOString(),JSON.stringify({group,change_id:id,grouped:!!grouping,baseline_id:grouping?prior.baseline_id:previous?.id,diff:deliveryDiff,baseline,grouped_at:grouping?prior.grouped_at:now,due_at:due,urgent:assessment?.urgent??false})),
     env.DB.prepare(`INSERT OR IGNORE INTO push_delivery(notification_key,session_hash,next_attempt_at) SELECT ?,session_hash,? FROM viewer_sessions WHERE revoked_at IS NULL AND expires_at>? AND push_token IS NOT NULL AND (schedule_group=? OR (?=1 AND schedule_group IS NULL))`).bind(key,due,now,group,group===env.YASNO_GROUP?1:0)
-  ]);}
+  );}
+  if(transaction)transaction.push(...statements);
+  else await env.DB.batch(statements);
   return id;
 }
 export async function indexLegacyChanges(env,group) {
@@ -43,7 +44,13 @@ export async function indexLegacyChanges(env,group) {
     FROM group_revisions r LEFT JOIN group_revisions p ON p.rowid=(SELECT q.rowid FROM group_revisions q WHERE q.group_id=r.group_id AND (q.fetched_at<r.fetched_at OR (q.fetched_at=r.fetched_at AND q.rowid<r.rowid)) ORDER BY q.fetched_at DESC,q.rowid DESC LIMIT 1)
     WHERE r.group_id=? AND r.changes_indexed=0 ORDER BY r.fetched_at,r.rowid LIMIT 30`).bind(group).all()).results;
   const statements=[];
-  for(const row of rows){const diff=compareVersions(row.previous_id?{days:JSON.parse(row.previous_days),slots:JSON.parse(row.previous_slots)}:null,parsed(row));if(diff.length)statements.push(changeInsert(env,row.id,group,row.fetched_at,row.published_at,row.source,row.previous_id,diff,1));statements.push(env.DB.prepare('UPDATE group_revisions SET changes_indexed=1 WHERE id=?').bind(row.id));}
+  for(const row of rows) {
+    const plan=archivedPlan(row);
+    const previous=archivedPlan({days_json:row.previous_days,slots_json:row.previous_slots});
+    const diff=plan&&previous?compareVersions(previous,plan):[];
+    if(diff.length)statements.push(changeInsert(env,row.id,group,row.fetched_at,row.published_at,row.source,row.previous_id,diff,1));
+    statements.push(env.DB.prepare('UPDATE group_revisions SET changes_indexed=1 WHERE id=?').bind(row.id));
+  }
   if(statements.length)await env.DB.batch(statements);
   return !!await env.DB.prepare('SELECT id FROM group_revisions WHERE group_id=? AND changes_indexed=0 LIMIT 1').bind(group).first();
 }
@@ -55,6 +62,14 @@ export function changeRange(url,maxDays=366) {
 const item=row=>({id:row.id,group:row.group_id,detected_at:row.detected_at,published_at:row.published_at,source:row.source,previous_revision_id:row.previous_revision_id,revision_id:row.revision_id,days:JSON.parse(row.diff_json),historical_import:!!row.legacy});
 export async function readChanges(env,url,id=null) {
   const group=groupFor(env);const indexing=await indexLegacyChanges(env,group);
+  if(id&&/^grouped-[a-f0-9]{64}$/.test(id)){
+    const row=await env.DB.prepare(`SELECT s.*,n.context_json FROM schedule_changes s
+      JOIN notification_log n ON n.notification_key='group-schedule:'||s.id
+      WHERE s.id=? AND s.group_id=? AND n.canceled_at IS NULL`).bind(id.slice(8),group??'').first();
+    const c=JSON.parse(row?.context_json??'null');
+    if(!c?.grouped||c.group!==group||!Array.isArray(c.diff)||!c.baseline_id)return null;
+    return {change:{...item(row),id,previous_revision_id:c.baseline_id,days:c.diff}};
+  }
   if(id){if(!/^[a-zA-Z0-9-]{1,80}$/.test(id))throw new Error('invalid_change');const row=await env.DB.prepare('SELECT * FROM schedule_changes WHERE id=? AND group_id=?').bind(id,group??'').first();return row?{change:item(row)}:null;}
   const range=changeRange(url),limit=Number(url.searchParams.get('limit')??20);
   if(!Number.isInteger(limit)||limit<1||limit>50)throw new Error('invalid_limit');
@@ -71,7 +86,7 @@ export async function readScheduleArchive(env,url) {
   if(date!==null) {
     if(!validDate(date))throw new Error('invalid_date');
     const [revision]=await groupRevisionsForRange(env,group,date,date);
-    const plan=revision?parsed(revision):null;
+    const plan=archivedPlan(revision);
     const day=plan?.days.find(d=>d.date_local===date);
     return {group,day:day?{...day,planned:plan.slots.filter(s=>s.date_local===date),fetched_at:revision.fetched_at}:null};
   }
@@ -91,7 +106,7 @@ export async function stability(env,url,threshold=10) {
   const now=Date.now(),cut24=new Date(now-86400000).toISOString(),cut7=new Date(now-7*86400000).toISOString();
   const [events,checks,revisions,latestChange]=await Promise.all([
     env.DB.prepare('SELECT * FROM schedule_changes WHERE group_id=? AND detected_at>=? AND detected_at<? ORDER BY detected_at').bind(group??'',range.start<cut7?range.start:cut7,range.end>iso()?range.end:iso()).all(),
-    env.DB.prepare('SELECT (SELECT min(checked_at) FROM provider_checks) tracking_started_at,sum(checked_at>=?) last_24h,count(*) last_7d FROM provider_checks WHERE checked_at>=?').bind(cut24,cut7).first(),
+    env.DB.prepare('SELECT (SELECT min(checked_at) FROM provider_group_checks WHERE group_id=?) tracking_started_at,sum(checked_at>=?) last_24h,count(*) last_7d FROM provider_group_checks WHERE group_id=? AND checked_at>=?').bind(group??'',cut24,group??'',cut7).first(),
     env.DB.prepare('SELECT sum(fetched_at>=?) last_24h,count(*) last_7d FROM group_revisions WHERE group_id=? AND fetched_at>=?').bind(cut24,group??'',cut7).first(),
     env.DB.prepare(`SELECT s.* FROM schedule_changes s WHERE s.group_id=? AND EXISTS(SELECT 1 FROM json_each(s.diff_json) d,json_each(d.value,'$.changes') c WHERE json_extract(c.value,'$.type')<>'shift' OR abs(coalesce(json_extract(c.value,'$.start_delta_minutes'),0))>=? OR abs(coalesce(json_extract(c.value,'$.end_delta_minutes'),0))>=? OR abs(coalesce(json_extract(c.value,'$.duration_delta_minutes'),0))>=?) ORDER BY detected_at DESC,id DESC LIMIT 1`).bind(group??'',threshold,threshold,threshold).first()
   ]);

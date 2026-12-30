@@ -1,4 +1,4 @@
-# Energy sources — checked 2026-10-18
+# Архів · Energy sources — checked 2026-10-18
 
 The user chose to connect API accounts/keys **after the APK**. No subscription, registration, trial or paid API was activated. Source keys stay in backend secrets; none belongs in Android. Availability below is an observed check, not a promise of future availability or Ukrainian coverage.
 

@@ -26,7 +26,11 @@ internal fun dashboardDay(plan: JSONObject, timeline: JSONObject?, device: JSONO
     val start = date.atStartOfDay(Kyiv).toInstant().toEpochMilli()
     val end = date.plusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli()
     val now = time.coerceIn(start, end)
-    val measured = timeline?.takeIf { it.optString("date_local") == date.toString() }
+    val measured = timeline?.takeIf {
+        it.optString("date_local") == date.toString() &&
+            (device?.isNull("device_id") != false || !it.has("device_id") ||
+                it.opt("device_id") == device.opt("device_id"))
+    }
     val frame = JSONObject((measured ?: plan).toString())
         .put("start", Instant.ofEpochMilli(start).toString())
         .put("end", Instant.ofEpochMilli(end).toString())

@@ -1,41 +1,54 @@
-# Viewer 1.4.9 (32)
+# Power Watch Viewer
 
-Актуальні [макет v17, взаємодії, збірка та перевірки](../docs/VIEWER_V17.md) і [контракт EcoFlow](../docs/V17_API.md). Потрібні також Node 24 і npm. Далі збережено нотатки попередніх версій.
+У робочій гілці готується **1.5.2 (35)**. Опубліковані версії та перевірені на пристроях сценарії зафіксовано у [STATUS.md](../STATUS.md).
 
----
+## Як користуватися
 
-# Viewer 0.9.0
+Під час першого запуску введи HTTPS-адресу свого сервера та одноразовий код. Код діє 10 хвилин. Для сповіщень на Android 13 і новіших версіях надай застосунку відповідний дозвіл.
 
-Три екрани за HTML-макетами, без змін Sensor/доставки push. Карта компонентів, поведінка невідомих даних, збірка й ручна перевірка: ../docs/UPDATE_090.md.
+Після підключення відкриється годинник [v17](../docs/VIEWER_V17.md). Час київський. Потягни вниз від верхньої межі, щоб оновити дані.
 
-# Power Watch Viewer 0.8.0
+- Натисни на коло чи картки подій, щоб відкрити графік на сьогодні й завтра.
+- Перемикай Вт і % та проведи пальцем по графіку EcoFlow, щоб переглянути вимір за конкретну хвилину. Розрив кривої означає пропуск вимірів.
+- Натисни на рядок зміни графіка, щоб порівняти попередні й нові години. Натисни на вимір Android Sensor, щоб відкрити його деталі.
+- Унизу можна вибрати одну з п’яти палітр. Рядок із часом оновлення відкриває налаштування Garmin Radius.
 
-Android 8+ / Kotlin / Jetpack Compose, target SDK 35. Поточний UI: Зараз, Зміни, Аналітика; settings доступні через шестерню. Редизайн зберігає Repository, приватний кеш, API й notification pipeline. ViewerModel доповнено read-only завантаженням попереднього періоду.
+## Що означають дані
 
-## Карта коду
+Джерело живлення визначає сервер. За основного джерела EcoFlow пріоритет має сигнал наявності змінного струму з USB HID. Лише для налаштованого автоматичного вводу резерву допускається запасна ознака за напрямком активного заряду чи розряду. Нульова вхідна потужність, повний заряд або живлення телефона від резерву самі по собі не визначають стан міської мережі.
 
-- ViewerUi.kt — навігація, тема, pull-to-refresh; ExperienceUi.kt / ExperienceLogic.kt — головна, день і аналітика; CockpitUi.kt — налаштування й додаткові метрики.
-- CockpitLogic.kt — чисті обчислення координат, підписів, наступної планової межі та наслідку зміни.
-- EnergyChart.kt / TimelineView.kt — спільні інтерактивні шкали, вимірювання тексту, ніч/zoom/точні деталі.
-- IntelligenceUi.kt — зміни графіка й історія; PlanningUi.kt — точне plan/fact порівняння.
-- ViewerModel.kt / Repository.kt / Vault.kt — синхронізація, кеш і сесія.
-- PushService.kt / ReminderPlan.kt / LocalReminders.kt — попередня захищена доставка й dedupe, без зміни в 0.6.0.
+«Немає даних» означає, що зараз немає надійного сигналу. Пунктир позначає план. Збережені години під час екстрених відключень є орієнтиром. Без підтвердженого графіка та стану відліку немає. У [контракті EcoFlow](../docs/V17_API.md) описані джерела, одиниці та строки актуальності.
 
-## Збірка
+## Де шукати код
 
-JDK 17, Android SDK Platform 35 / Build Tools 34.0.0; Gradle Wrapper 8.9 є в проєкті. Вкажи SDK через ANDROID_HOME або локальний local.properties. Для справжніх FCM додай власний app/google-services.json для com.example.powerwatchviewer. Без нього APK збирається, але Firebase не налаштований. Особиста адреса опційно в private-location.properties (street / house); цей файл виключений із source. Перевір group для свого будинку, не вважай конфігураційне значення офіційним підтвердженням.
+| Частина | Файли |
+| --- | --- |
+| Вхід, навігація та нативні деталі | `MainActivity.kt`, `ViewerUi.kt`, `GraphicUi.kt` |
+| Авторизація, синхронізація і кеш | `ViewerModel.kt`, `Repository.kt`, `Vault.kt` |
+| Дані доби, виміри EcoFlow, міст із локальним WebView | `StudioDay.kt`, `StudioEnergy.kt`, `StudioSurface.kt` |
+| Годинник, графіки, взаємодії | `studio/app.js`, `studio/studio.js`, `studio/telemetry.mjs` |
+| Нагадування та доставка | `ReminderPlan.kt`, `LocalReminders.kt`, `PushService.kt` |
+| Garmin Connect IQ | `RadiusSync.kt`, `RadiusPlan.kt`, `RadiusUpdate.kt`, `RadiusLink.kt` |
 
-Команди PowerShell:
+## Локальна збірка
 
-    .\gradlew.bat assembleDebug testDebugUnitTest lintDebug
-    .\gradlew.bat connectedDebugAndroidTest
+Потрібні JDK 17, Android SDK Platform 35, Node.js 24 і npm. Gradle Wrapper 8.9 входить до проєкту. Задай шлях до SDK через `ANDROID_HOME` або локальний `local.properties`. Viewer працює на Android 8+ з оновленим Android System WebView. Для FCM звичайна збірка використовує локальний `app/google-services.json` для `com.example.powerwatchviewer`. Без цього файла застосунок збирається без налаштованого Firebase. Не додавай до Git облікові дані, ключі чи персональну адресу.
 
-APK: app/build/outputs/apk/debug/app-debug.apk. Новий локальний debug key на іншому комп'ютері може не дозволити install поверх виданого APK; не видаляй встановлений застосунок заради цього, якщо потрібне збереження даних. Для власного release використовуй свій збережений signing key.
+Виконай у PowerShell з каталогу `viewer-android`
 
-У CI/емуляторі fixtures мають TEST banner. UpgradeProof060 opt-in (argument upgrade060=prepare/verify) призначений лише для тестового емулятора й даних. Окремі live-proof tests також opt-in: зелений unit/UI результат не доводить live FCM. Дивись ../STATUS.md, ../docs/UPDATE_4.md, ../docs/RUNBOOK_V2.md.
+```powershell
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+npm.cmd --prefix studio test
+```
 
-Update 5: відкриті межі й тривалість важливих інтервалів, великі області натискання коротких вікон; docs/UPDATE_5.md містить актуальні перевірки та обмеження.
+Gradle встановлює зафіксовані залежності Studio та пакує ресурси для локального WebView. APK створюється у `app/build/outputs/apk/debug/app-debug.apk`. Оновлення поверх встановленого Viewer потребує сумісного підпису. Видалення застосунку очистить локальні дані.
 
-0.7.0: повний UX редизайн і фактична історія; 36 unit / 44 instrumented / 126 backend PASS, API 35 emulator. Деталі й обмеження — ../docs/REDESIGN_070.md та ../STATUS.md.
+## Перевірка на емуляторі
 
-0.8.0: DaylightUi/DaylightLogic/GraphicUi — єдина композиція, прострочення, парні графіки та графічні деталі; текст запланованих нагадувань рахується при доставці. Див. ../docs/UPDATE_080.md.
+Інструментальні тести змінюють кеш, сесію та чергу нагадувань. Для них використовуй чистий тестовий емулятор і прапорець `-PstudioSandbox`. Тестова збірка має окремий ідентифікатор `com.example.powerwatchviewer.studiotest`, не використовує конфігурацію Firebase основного пакета та створює APK у тому самому каталозі виводу.
+
+```powershell
+.\gradlew.bat -PstudioSandbox :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+[Порівняння з оригіналом v17](../docs/VIEWER_V17.md#відтворення-перевірок) додатково потребує локального еталона та контрольного запису. Синтетичні приклади призначені тільки для тестового APK. Звичайні тести не підтверджують доставку на Garmin, через FCM чи після фізичного перезавантаження. Для окремих перевірок потрібні явні аргументи інструментації, ізольовані тестові дані та відповідне обладнання.

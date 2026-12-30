@@ -98,13 +98,13 @@ function Hero({ d, children }) {
   const NOW = d.now;
   const useAC=d.primaryEcoFlow || d.source==='ac' || (d.source==='unknown' && d.energy?.acDay?.arcs?.length);
   const arcs = useAC ? (d.energy?.acDay?.arcs??d.actual) : d.actual;
-  const label = (useAC?'Мережа':'Сенсор')+' і графік. Зараз '+clock(NOW)+'.';
+  const label = (useAC?'Мережа':'Сенсор')+(d.saved?' і збережений графік. Зараз ':' і графік. Зараз ')+clock(NOW)+'.';
   return html`<section class="hero">
     <div class="dial" ...${d.energy?{...activate("plan"), "aria-label":"Графік на сьогодні й завтра"}:{}}><svg viewBox="0 0 352 320" role="img" aria-label=${label}>
       <circle cx="176" cy="160" r="124" fill="var(--bg)" fill-opacity=".72" stroke="var(--line)" stroke-width="1"/>
       ${Array.from({length:144},(_,i)=>html`<line key=${i} x1="176" x2="176" y1="29" y2=${i%6===0?24:27} transform=${`rotate(${i*2.5} 176 160)`} stroke="var(--muted)" opacity=${i%6===0?.8:.4}/>`)}
       ${useAC&&html`<circle cx="176" cy="160" r="120" stroke="var(--line)" stroke-width="9" fill="none"/>`}
-      ${[...arcs,...d.plan].map(([a,b,s],i)=>{const gap=Math.min(1,(b-a)/4);const pos=t=>[176+120*Math.sin(t*Math.PI/720),160-120*Math.cos(t*Math.PI/720)].join(' ');return html`<path key=${i} d=${`M ${pos(a+gap)} A 120 120 0 ${b-a-2*gap>720?1:0} 1 ${pos(b-gap)}`} fill="none" stroke=${COLOR[s]} stroke-width="9" stroke-dasharray=${a>=NOW?'2.6 2.3':undefined} opacity=${a>=NOW?.75:1}/>`})}
+      ${[...arcs,...d.plan].map(([a,b,s],i)=>{const gap=Math.min(1,(b-a)/4);const pos=t=>[176+120*Math.sin(t*Math.PI/720),160-120*Math.cos(t*Math.PI/720)].join(' ');return html`<path key=${i} d=${`M ${pos(a+gap)} A 120 120 0 ${b-a-2*gap>720?1:0} 1 ${pos(b-gap)}`} fill="none" stroke=${COLOR[s]} stroke-width="9" stroke-dasharray=${i<arcs.length?undefined:d.saved?'1.6 3.4':'2.6 2.3'} opacity=${i<arcs.length?1:d.saved?.62:.75}/>`})}
       ${Array.from({length:24},(_,i)=>html`<line key=${i} x1="176" x2="176" y1="52" y2=${i%6===0?60:55} stroke="var(--muted)" transform=${`rotate(${i*15} 176 160)`}/>`)}
       <g transform=${`rotate(${NOW/4} 176 160)`}><line x1="176" y1="26" x2="176" y2="56" stroke="var(--ink)" stroke-width="2"/><circle cx="176" cy="40" r="5" fill="var(--ink)" stroke="var(--bg)" stroke-width="2"/></g>
       <g text-anchor="middle" dominant-baseline="central" fill="var(--muted)" font-size="14"><text x="176" y="12">00</text><text x="324" y="160">06</text><text x="176" y="308">12</text><text x="28" y="160">18</text></g>
@@ -129,12 +129,28 @@ function Upcoming({d}) {
 
 function Events({ d, state }) {
   const [a, b] = d.events;
+  const pair = useRef(null);
+  useEffect(() => {
+    // WebView text zoom can change glyph widths without changing CSS viewport units.
+    const row = pair.current;
+    const measure = () => {
+      if (!row.isConnected) return;
+      row.removeAttribute('data-compact');
+      if (Array.from(row.querySelectorAll('.k,.t')).some(n => n.scrollWidth > n.clientWidth + 1)) {
+        row.setAttribute('data-compact','');
+      }
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    document.fonts.ready.then(measure);
+    return () => observer.disconnect();
+  }, [state, a.time, b.time, a.kind, b.kind]);
   const Ev = ({ e }) => html`<div class="ev" style=${{ '--c': COLOR[e.kind] }}>
     <span class="k"><${Icon} s=${e.kind}/>${e.label}</span>
     <span class="t">${e.time}</span>
     ${(e.tomorrow||e.saved)&&html`<span class="s">${[e.tomorrow?'Завтра':'',e.approximate?'Орієнтовно':e.saved?'Збережено':''].filter(Boolean).join(' · ')}</span>`}
   </div>`;
-  return html`<section class="events reveal swap" key=${'e' + state} style=${{ '--i': 4 }} aria-label="Наступні події">
+  return html`<section ref=${pair} class="events reveal swap" key=${'e' + state} style=${{ '--i': 4 }} aria-label="Наступні події">
     <${Ev} e=${a}/><span class="arrow"><${Arrow}/></span><${Ev} e=${b}/>
   </section>`;
 }

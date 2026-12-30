@@ -11,7 +11,7 @@ const iso = time => new Date(time).toISOString();
 // disconnects and partial reads. Never carry fields over between samples.
 const WINDOW_SQL = `
   WITH minutes AS (
-    SELECT id, ROW_NUMBER() OVER (
+    SELECT id, COUNT(*) OVER (PARTITION BY observed_at) AS copies, ROW_NUMBER() OVER (
       PARTITION BY substr(observed_at,1,16)
       ORDER BY observed_at DESC, received_at DESC, id DESC
     ) AS position
@@ -19,7 +19,7 @@ const WINDOW_SQL = `
     WHERE device_id=? AND source='relay' AND timestamp_basis='relay' AND retained=0
       AND observed_at>=? AND observed_at<=? AND received_at<=?
   )
-  SELECT t.observed_at,t.online,
+  SELECT t.observed_at,t.online,m.copies,
     CASE WHEN length(t.fields_json)<=8192 THEN t.fields_json ELSE '{}' END AS report
   FROM minutes m JOIN ecoflow_telemetry t ON t.id=m.id
   WHERE m.position=1 ORDER BY t.observed_at ASC LIMIT 61`;
@@ -35,8 +35,10 @@ export function project(row) {
     const value = decodeEcoFlowMetric(name, fields['/metrics/' + name]);
     return Number.isFinite(value) && value >= min && value <= max ? value : null;
   };
-  const direction = metric(battery, 'battery_direction', 0, 2);
-  const ac = hid ? fields['/extra/usb/ac_present'] : null;
+  // A corrected SOC at the same instant can still supply watts and charge.
+  // Do not let tie-breaking by receipt time decide a grid transition.
+  const direction = row.copies>1 ? null : metric(battery, 'battery_direction', 0, 2);
+  const ac = hid && !(row.copies>1) ? fields['/extra/usb/ac_present'] : null;
   return {
     observed_at: row.observed_at,
     online: hid || cdc,
@@ -105,11 +107,13 @@ export async function acDay(db, now) {
   const date = kyivDate(iso(now));
   const from = kyivMinuteToUtc(date,0);
   const {results} = await db.prepare(`WITH sampled AS (
-      SELECT observed_at,online,fields_json,ROW_NUMBER() OVER (
+      SELECT observed_at,online,fields_json,COUNT(*) OVER (PARTITION BY observed_at) AS copies,ROW_NUMBER() OVER (
         PARTITION BY substr(observed_at,1,16) ORDER BY observed_at DESC,received_at DESC,id DESC) AS rn
       FROM ecoflow_telemetry WHERE device_id=? AND observed_at>=? AND observed_at<=?
         AND received_at<=? AND source='relay' AND timestamp_basis='relay' AND retained=0
-    ) SELECT observed_at, CASE WHEN online=1 AND json_extract(fields_json,'$."/extra/usb/version"')=1
+    ) SELECT observed_at, CASE WHEN copies=1 AND online=1 AND length(fields_json)<=8192
+      AND json_type(fields_json,'$."/extra/usb/version"')='integer'
+      AND json_extract(fields_json,'$."/extra/usb/version"')=1
       AND json_type(fields_json,'$."/extra/usb/hid_ok"')='true'
       THEN json_type(fields_json,'$."/extra/usb/ac_present"') END AS ac
       FROM sampled WHERE rn=1 ORDER BY observed_at LIMIT 1500`)

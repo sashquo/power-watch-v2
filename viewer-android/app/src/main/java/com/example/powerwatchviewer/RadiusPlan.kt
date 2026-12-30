@@ -33,7 +33,7 @@ internal data class RadiusPlan(
             require(group.matches(groupPattern) && group == statusSchedule.getString("group"))
             require(group == status.getString("sensor_schedule_group"))
             require(selection == "default" || selection == group)
-            require(plan.getString("timezone") == TIMEZONE && plan.getString("state") == "FRESH")
+            require(plan.getString("timezone") == TIMEZONE && planIsFresh(plan, now.toEpochMilli()))
             val fetchedAt = Instant.parse(plan.getString("fetched_at"))
             require(isFresh(fetchedAt, now) && statusSchedule.getBoolean("fresh"))
             require(fetchedAt == Instant.parse(statusSchedule.getString("last_fetched_at")))
@@ -114,5 +114,6 @@ internal fun shouldSendRadiusPlan(
     now: Instant,
     manual: Boolean
 ): Boolean =
-    manual || lastRevision != plan.revision || lastFetchedAt == null || lastSentAt == null ||
-        (plan.fetchedAt > lastFetchedAt && now >= lastSentAt.plusSeconds(15 * 60))
+    lastFetchedAt == null || (plan.fetchedAt >= lastFetchedAt &&
+        (manual || lastRevision != plan.revision || lastSentAt == null ||
+            (plan.fetchedAt > lastFetchedAt && now >= lastSentAt.plusSeconds(15 * 60))))

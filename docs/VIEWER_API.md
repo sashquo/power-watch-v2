@@ -1,97 +1,105 @@
-# EcoFlow DELTA 3 Max
+# Power Watch API v1
 
-Шість авторизованих маршрутів доступні за серверним прапорцем. [Контракти EcoFlow](ECOFLOW.md#контракти-viewer)
+[OpenAPI 3.1](openapi.json) описує контракти основного й ізольованого Worker. Специфікація фіксує підтримувані можливості коду. Стан конкретного розгортання перевіряйте за [STATUS](../STATUS.md). Приклади нижче синтетичні.
 
-# Backend 0.5.5 — резервне отримання плану
+## Доступ
 
-Формат `/v1/schedule`, `/v1/timeline` та історії зберігається. При помилці основного шляху ДТЕК сервер може прийняти повний план на поточну Kyiv-добу від YASNO для перевіреної черги. Поля `source` та `provider` вказують фактичне джерело. Некоректний резерв зберігає попередній кеш зі станом STALE. Умови приймання й обмеження описані в `SCHEDULE_033.md`. Автоматична перевірка поточної відповіді доступна в `server/scripts/check-live-schedule.mjs`.
+Використовуйте HTTPS та заголовок `Authorization: Bearer <token>`. Не записуйте повний заголовок, коди, токени, адресу чи облікові дані колектора в журнали. У запитах із тілом надсилайте JSON. `GET /health` без авторизації повертає `{"ok":true}`. Це перевірка доступності Worker. Вона не перевіряє стан електромережі, баз чи провайдерів.
 
-# Backend 0.5.4 — графік попередньої черги
+| Операція | Право і результат |
+| --- | --- |
+| `POST /v1/admin/pairing-code` | Окремий ADMIN_TOKEN, без тіла. 201 із `code` та `expires_at`. Код одноразовий, чинний 10 хвилин. |
+| `POST /v1/viewer/pair` | Без bearer. Тіло містить `code` на 64 символи та `installation_id` у форматі UUIDv4. 201 із `token`, `expires_at`, `api_version: 1`. Невдалий обмін повертає 401. |
+| `DELETE /v1/viewer/session` | Сесія Viewer. Відкликає власну сесію та очищає реєстрацію push. Повертає `revoked: true`. |
 
-Авторизований `GET /v1/schedule/archive` відкриває окремий архів для поточної підтвердженої черги. Чергу архіву задає сервер. Параметри `from`, `to`, `limit` (1–50) і `cursor` працюють як у `/v1/changes`. За замовчуванням сервер бере діапазон збережених редакцій до 366 днів. Відповідь містить `group`, `changes` і `next_cursor`.
+Сесія діє до 90 днів. Успішне повторне сполучення того самого installation_id відкликає попередні сесії. D1 зберігає SHA-256 коду й токена сесії. Для решти `/v1/viewer/*` потрібна чинна сесія відповідного Worker. Читання звичайного стану, історії, енергії та графіків основного Worker доступне також через DEVICE_TOKEN або окремий спільний VIEWER_TOKEN за явного `ENABLE_LEGACY_VIEWER=true`. Ці права не відкривають EcoFlow чи керування сесією.
 
-`GET /v1/schedule/archive?date=YYYY-MM-DD` повертає `group` і `day` з останньою збереженою редакцією на цю дату. У `day` є `status`, `planned` та `fetched_at`. Якщо запису немає, `day` дорівнює `null`. Архів має окремий кеш у Viewer і не входить у чинний графік, порівняння з Sensor чи планування сповіщень. Для інших вибраних черг сервер повертає 404.
+## Джерело і стан
 
-# Backend 0.5.3 — архів графіка за чергою
+`GET /v1/status` повертає `devices[]`, `schedule`, `sensor_schedule_group` та, якщо джерело задано явно, `primary_device_id`. Нижче наведені правила для кожного пристрою.
 
-`GET /v1/schedule/revisions`, `/v1/timeline` і `/v1/analytics` читають архів підтвердженої або вибраної черги. Коли її плану на дату немає, `planned_outage_minutes` має значення `null`, а фактичні вимірювання доступні як раніше. Статус Sensor у `/v1/summary` перевіряється за тими самими правилами, що й у `/v1/status`.
+- `effective_state` є поточним висновком. Значення `POWER_ON`, `POWER_OFF` або `UNKNOWN`. За відсутності пристрою в масиві, суперечливих, майбутніх або застарілих вимірів поточний стан невідомий.
+- `last_observed_at` задає вік виміру. `last_received_at` фіксує надходження до сервера. Доставка старої черги не подовжує актуальність виміру. Для телефона межа 900 с. Для основного USB-джерела вказано `fresh_for_s: 150`. Кешований стан після спливу цього часу вважайте невідомим.
+- `last_known_state` і `last_transition_at` описують історію. Для годинника поточного стану використовуйте `current_state_since`. Потрібен підтверджений перехід із протилежного стану та безперервний ланцюжок вимірів. Після запуску, розриву або втрати підтвердження поле дорівнює `null`. Для підтвердженого ON `last_confirmed_restoration_at` збігається з ним, в інших випадках дорівнює `null`.
+- Якщо `ECOFLOW_GRID_PRIMARY=true`, вибирається тільки `ecoflow-usb`. Прогалина понад 90 с або невідоме показання розривають епізод. Наступний стан створює нову початкову точку без повідомлення про повернення. Дані телефона на резерві не засвідчують наявність мережі. Автоматичної підміни USB телефоном немає. Порожній масив допустимий.
 
-# Backend 0.5.2 — actual notification body
+## Події
 
-ON/OFF notification body now includes a concise confirmed next-plan boundary, or explicit unknown time. No Android API/capability change; Viewer 0.5.1 consumes the same title/body fields. Contract: NOTIFICATIONS_052.md.
+`POST /v1/events` приймає лише DEVICE_TOKEN. У `events` надішліть 1–50 записів. Так виглядає один запис у масиві.
 
-# API 0.5.1 / Update 3
+```json
+{
+  "event_id": "00000000-0000-4000-8000-000000000001",
+  "device_id": "fixture-phone",
+  "observed_at": "2026-10-24T09:59:00.000Z",
+  "kind": "transition",
+  "state": "POWER_OFF",
+  "battery_percent": 74,
+  "plugged": 0
+}
+```
 
-GET /v1/status додає nullable sensor_schedule_group; effective_state — UNKNOWN для застарілого/майбутнього/conflicting observation. Факти й прогнозовані повідомлення регулює NOTIFICATIONS_051.md. Planned FCM data містить category/group/start_utc/end_utc/kind для тієї самої перевірки в локальному pipeline. Маршрути, сесії та історія 0.5 збережені.
+Допустимі `startup`, `heartbeat`, `transition`. При OFF значення `plugged` дорівнює нулю, при ON воно ціле додатне. Час може випереджати сервер максимум на 5 хв. Ідентифікатор `ecoflow-usb` зарезервовано. Після втрати відповіді повторіть той самий пакет зі сталими UUID і незмінним вмістом. Підтвердженням є 200 і точне число `accepted`, включно з коректними повторами. Конфлікт одного UUID з іншим вмістом повертає 409 `event_id_conflict`. Невірні події повертають 422 `invalid_events`. При основному USB-джерелі сервер відхиляє приймання Sensor з 410 `sensor_retired`.
 
-# API 0.5.0 доповнення
+`GET /v1/events` повертає `api_version`, `events`, `next_cursor` для збереженої історії всіх джерел у спадному порядку за часом спостереження й ID. Враховуйте `device_id`. Сервер додає `received_at`. У станції ID може мати префікс `ef-usb-`, Android-поля `battery_percent` та `plugged` дорівнюють `null`. Невідомий стан USB не створює вигаданої ON/OFF події. Для історії подій і редакцій `limit` становить 1–100, типово 50. Передавайте непрозорий `next_cursor` як URL-кодований параметр `cursor` із незмінними фільтрами до отримання `null`.
 
-Авторизовані GET /v1/changes, /v1/changes/{id}, /v1/schedule/stability, /v1/energy; integer schedule_threshold_minutes у preferences. Scope — власна сесія й вибрана група; внутрішні transport flags не повертаються. Контракт, nullable поля, paging і помилки — ENERGY_INTELLIGENCE_050.md / openapi.json. Базова архітектура та маршрути нижче збережені.
+## Вимірювання за день і діапазон
 
-# Viewer API v1 — контракт 0.4.0
+| Операція | Межі та результат |
+| --- | --- |
+| `GET /v1/timeline` | Необов’язкові `date=YYYY-MM-DD` і `device_id`. Типово поточна київська доба та вибране активне джерело. Повертає межі, `segments`, `planned`, `measured_until`, метрики і `comparison`. |
+| `GET /v1/summary` | Ті самі параметри та поля, додатково `devices` зі стислим поточним станом і `schedule_fresh`. |
+| `GET /v1/analytics` | Обов’язкові `from` та `to` у форматі дати, включно до 31 дня. Можна передати `device_id`. У `totals` суміжні спостережені відключення через опівніч з’єднано. |
 
-Див. VIEWER_040.md та openapi.json. Additive actual_on_minutes у timeline/summary/analytics; nullable last_confirmed_restoration_at у status; optional local_reminders capability у push-token registration. Спільна local/cloud reminder identity, notification+data для системного фонового показу actual/test. Sensor API та 7 міграцій без змін. Нижче — історичні контракти.
+UTC-інтервали обмежені місцевою добою Europe/Kyiv, включно з 23 і 25 годинами. Явний `device_id` дозволяє відкрити збережену історію іншого джерела. За відсутності явного налаштування і кількох телефонах сервер вибирає перший активний за ID. Для порівняння з графіком потрібна підтверджена прив’язка джерела до групи.
 
-# Viewer API v1 — backend 0.3.3, Viewer 0.3.2 сумісний
+У `segments` тривалість між сусідніми вимірами до 15 хв зараховується при збігу стану чи підтвердженій зміні. Суперечність, наступний startup, пропуск або непідтверджена зміна залишають проміжок UNKNOWN. Остання ділянка після виміру не має підтвердженої тривалості. Відомі проміжки мають `confidence: inferred`. Фактичні `actual_on_minutes` та `actual_outage_minutes` виключають майбутнє і невідомі періоди. `null` означає відсутність виміряного часу. Нуль означає, що за наявного покриття час відповідного стану нульовий.
 
-Джерело індивідуальних планів ДТЕК: SCHEDULE_033.md. Формат існуючих endpoint-ів збережено; `source` у днях, слотах і редакціях також має значення `DTEK`. `provider` називає фактичне джерело. Точний будинок визначається лише перевіреним зіставленням, його адреса не зберігається в D1. Sensor API без змін.
+Без придатного плану `planned_outage_minutes` дорівнює `null`. Без зіставлення `planned_overlap_minutes` і `unplanned_observed_minutes` теж дорівнюють `null`. `plan_basis` має значення `current`, `saved`, `archived` або `none`. `schedule_verified` фіксує актуальність перевірки джерела. Розрізняйте час запиту `schedule_checked_at`, редагування збереженої версії `schedule_changed_at` та публікації джерелом `source_updated_at`. До одного планового вікна можуть належати кілька епізодів. За неоднозначної відповідності точні межі залишаються невідомими.
 
-# Viewer API v1 — контракт 0.3.2
+## План, версії та довідка
 
-Див. VIEWER_032.md та openapi.json: comparison, plan_basis, checked/changed/source timestamps. Збережений план можна порівнювати з фактом; schedule_verified окремо керує актуальністю. Sensor API сумісний.
+- `GET /v1/schedule` може ініціювати перевірку провайдера. `?cached=1` читає збережене без такої перевірки. `state` описує свіжість отримання. Для FRESH потрібні успішна перевірка й вік менше 30 хв. Окремо перевіряйте статус дня у `days`. Точними є `ScheduleApplies` та `NoOutages`. `WaitingForSchedule` і `EmergencyShutdowns` не дають точних меж. Порожній `slots` нічого не доводить про фактичне живлення.
+- `reference_days` завжди масив. Під час аварії для сьогодні або завтра він може містити останню точну публікацію тієї ж групи на ту ж дату. Для сьогодні враховано конфлікт `yasno_emergency`. Пізніша публікація `NoOutages` скасовує попередні інтервали. Це тільки довідка, вилучена з нагадувань, аналітики та визначення стану мережі.
+- `GET /v1/schedule/revisions` повертає ID появи редакції, `content_hash`, `fetched_at`, `source`, `days` і курсор. Послідовність A → B → A має різні ID. Повтор незміненого вмісту нової редакції не утворює.
+- `GET /v1/changes` фільтрує за локальними датами виявлення `from` та `to`, типово 7 днів, максимум 366. `limit` від 1 до 50, типово 20. `cursor` продовжує сторінку. `history_index_pending` позначає незавершену індексацію старих записів.
+- `GET /v1/changes/{id}` повертає `change` для вибраної групи. Збережіть повний ID із повідомлення. Для згрупованого сповіщення це `grouped-` і 64 малі шістнадцяткові символи. Сервер повертає різницю від спільної початкової версії. За відсутності контексту, його скасування або іншої черги буде 404. Окремі зміни зберігаються незалежно.
+- `GET /v1/schedule/archive` доступний при виборі підтвердженої основної групи, якщо сервер задав окрему архівну групу. Для інших випадків 404. У режимі сторінок діють фільтри змін. Типова межа охоплює до 366 днів від останньої архівної редакції назад. Порожній результат може містити лише `group`, `changes: []`, `next_cursor: null`. Параметр `date` має пріоритет, повертає `group` і `day` з останнім збереженим планом, `planned` та `fetched_at` або `day: null`. Архів не впливає на активну групу.
+- `GET /v1/schedule/stability` приймає `from`, `to` та `device_id`. Типово 7 днів, максимум 31. Локальна статистика охоплює перевірки, версії, суттєві зміни за порогом користувача й тренд. Для порівняння з фактом задайте єдине зіставлене джерело. Якщо станція основна, вона вибрана за замовчуванням.
+- `GET /v1/energy` повертає загальнонаціональні джерела й новини з окремою актуальністю. Для недоступних метрик значення `null`. `status_inference` завжди `null`.
+- `POST /v1/admin/schedule` вимагає ADMIN_TOKEN, `verified: true` та масив `days` з 1–7 різних днів. Кожен має `date_local`, `status` і до 48 інтервалів `slots` з `start_utc`, `end_utc` без перетинів у межах доби. Ручні статуси обмежені ScheduleApplies, WaitingForSchedule, EmergencyShutdowns. Відповідь 201 містить `revision`, `content_hash`, кількість днів, `source: MANUAL` і `expires_at`.
 
-# Viewer API v1 — контракт 0.3.1
+## Налаштування та повідомлення
 
-Останні зміни: VIEWER_031.md і openapi.json. Додано лише власний POST /v1/viewer/test-push; контракти Sensor і наявні Viewer endpoint-и сумісні.
+| Операція | Контракт |
+| --- | --- |
+| `GET /v1/viewer/location` | Вибрана `group` або `null`, `provider`, `region_id`, `dso_id`. |
+| `PATCH /v1/viewer/location` | Тіло з `group` з актуального кешу. Змінює лише цю сесію і скасовує її невідправлені планові сповіщення. |
+| `POST /v1/viewer/address-lookup` | Для `kind: streets` передайте `query`, для `houses` додайте `street_id`. Відповідь містить `items`. Для `resolve` передайте `street_id` і `house_id`, отримаєте `group`. Запит надходить провайдеру. Адреса не зберігається у D1. |
+| `GET /v1/viewer/preferences` | Повертає `preferences`, `expires_at`, `push_registered`, `fcm_configured`. |
+| `PATCH /v1/viewer/preferences` | Щонайменше одне поле. Булеві `power`, `power_on`, `power_off`, `planned_start`, `planned_end`, `schedule`, `sensor`. Поріг `schedule_threshold_minutes` цілий від 0 до 180, типово 10. Повертає оновлені налаштування. |
+| `POST /v1/viewer/push-token` | `token` довжиною 20–4096 і необов’язкове булеве `local_reminders`. Одна реєстрація належить одній сесії. |
+| `DELETE /v1/viewer/push-token` | Відключає реєстрацію поточної сесії. |
+| `POST /v1/viewer/test-push` | Тіло `{}`. Тільки поточна сесія. 202 означає постановку в чергу. `accepted_by_fcm` вказує приймання сервісом. Доставку на екран потрібно перевіряти окремо. Без реєстрації 409, без конфігурації 503, повтор протягом хвилини 429. |
 
-# Viewer API v1 — реалізований контракт 0.3.0
+## EcoFlow
 
-Актуальні доповнення: `VIEWER_030.md` та `openapi.json` — per-Viewer location/address lookup, ізоляція черг/редакцій, power_on/power_off preferences. Контракт Sensor не змінено. Старі endpoint-и сумісні; для сесій з іншою чергою schedule/status/timeline/analytics/revisions використовують її вибір. Дефолтна черга 37.1 перевірена приватно, автоматичний provider увімкнено 2026-10-12. Звернення до адресного provider не зберігає адресу у D1.
+Шість GET `/v1/ecoflow/status`, `/v1/ecoflow/telemetry`, `/v1/ecoflow/history`, `/v1/ecoflow/events`, `/v1/ecoflow/analytics`, `/v1/ecoflow/autonomy` доступні з парною сесією Worker, де активний відповідний провайдер. Профіль `official` використовує `delta-3-max`, `relay` використовує `delta-3-max-plus`. Сесії різних баз не взаємозамінні. Межі вибірок у UTC з Z. Для історії максимум 90 днів, для подій 366, для аналітики 31. Деталі часу, навантаження, заряду, оцінки залишку та джерела в [контрактах EcoFlow](ECOFLOW.md#контракти-viewer) і [relay](ECOFLOW-RELAY.md). Оригінальна тривалість NUT у секундах, ETA в хвилинах. Відсутність значення відрізняється від виміряного нуля. При 100 % заряду нульова потужність входу не підтверджує відключення.
 
-## Актуальний контракт 0.2.0 — 2026-10-08
+Три GET `/v1/ecoflow/studio`, `/v1/ecoflow/studio/ac` та `/v1/ecoflow/studio/live` потребують окремо дозволеної сесії основного Worker. Параметрів немає. Годинне вікно містить до 61 виміру зі свіжістю 150 с. Добове AC відраховує хвилини від київської півночі. Прогалини невідомі. Читання live поновлює короткий запит до колектора. Строк свіжості live становить 5 с. [Деталі v17](V17_API.md).
 
-Контракт реалізовано в `server/src/`; машинна схема — `docs/openapi.json`. Старий partial-контракт нижче збережено як історію handoff.
+Внутрішні маршрути доступні лише колекторам з окремими повноваженнями. `POST /internal/ecoflow/relay` і `POST /internal/ecoflow/ingest` приймають 1–24 виміри та повертають `accepted` і `inserted`. `POST /internal/ecoflow/live` опитує строк запиту або публікує один свіжий USB-вимір без заміни хвилинної історії. `GET /internal/ecoflow/mqtt-credentials` передає приватні дані підключення лише офіційному колектору. Не кешуйте й не відображайте його відповідь.
 
-- HTTPS обов’язковий. DEVICE_TOKEN має право ingest і старі діагностичні reads; ADMIN_TOKEN — одноразові коди й ручний імпорт. Новий Viewer отримує випадковий токен сесії через pairing. Legacy VIEWER_TOKEN вимкнений за замовчуванням. Прототипний спільний ключ не вбудовано в APK.
-- `POST /v1/admin/pairing-code`: лише ADMIN_TOKEN → `{code,expires_at}`; 10 хв, один раз. `POST /v1/viewer/pair`: `{code,installation_id:UUIDv4}` → 201 `{token,expires_at,api_version:1}`. Сесія 90 днів; старі сесії того самого installation_id відкликаються. Коди й сесії зберігаються в D1 як SHA-256 hashes.
-- `GET /v1/status`: effective_state стає UNKNOWN після 15 хв без нової observation; last_known_state не губиться. Також last_transition_at і battery_percent. Отримання старого batch не робить датчик онлайн.
-- `GET /v1/events?limit=1..100&cursor=`: `{api_version,events,next_cursor}`. Cursor opaque, стабільний порядок `(observed_at,event_id)`; наступний cursor передавати URL-encoded. Viewer не може POST events.
-- `GET /v1/timeline?date=YYYY-MM-DD&device_id=`: ISO UTC межі місцевого дня, segments `{start,end,state,confidence}`, planned slots окремо, schedule_state/day_status/revision, schedule_fetched_at/measured_until, метрики. Date за замовчуванням сьогодні в Києві; device_id за замовчуванням перший відомий датчик. Інші датчики не змішуються в тривалість.
-- `GET /v1/summary` має метрики timeline і сумісні поля devices/schedule_fresh. `actual_outage_minutes` тепер розраховується, а не завжди null. Null означає відсутність виміряних інтервалів; 0 — виміряні інтервали без OFF.
-- `GET /v1/analytics?from=&to=&device_id=`: включні локальні дати, максимум 31 день; days і totals. Count і longest у totals з’єднують безперервні спостережені інтервали через опівніч; UNKNOWN їх розділяє. Порівняння з планом повертається лише для чинних або історичних підтверджених планів.
-- `GET /v1/schedule`: остання відповідь джерела, окремі ingestion state/day status. FRESH не робить WaitingForSchedule/EmergencyShutdowns придатними для точного reminder. Provider failure одразу дає STALE; порожній slots не доводить наявність світла.
-- `GET /v1/schedule/revisions?limit=&cursor=`: id/content_hash/fetched_at/source/days і next_cursor. `id` позначає появу редакції, `content_hash` — її вміст. Послідовність A→B→A має три різні id; незмінний повторний poll A нової редакції не створює. Повні snapshots зберігаються в приватній D1 для історичних порівнянь; адресних полів немає.
-- `GET /v1/viewer/preferences`: preferences/expires_at/push_registered/fcm_configured. `PATCH` приймає лише bool поля power/planned_start/planned_end/schedule/sensor. Довільні recipients не приймаються.
-- `POST /v1/viewer/push-token`: `{token}`; `DELETE` очищає реєстрацію. Один registration token не ділиться між сесіями. `DELETE /v1/viewer/session` відкликає поточну сесію. Це права per-install viewer, а не DEVICE_TOKEN.
-- `POST /v1/admin/schedule`: приватний verified manual import, MANUAL provenance; див. RUNBOOK_V2.md.
+## Кешування й помилки
 
-### Вимірювання тривалості
+Timeline і summary підтримують `ETag` та `If-None-Match` зі слабким порівнянням, списком або `*` після авторизації. Відповідь 304 не має тіла. Політика `private, max-age=0, must-revalidate`. Решта HTTP-відповідей мають `no-store`.
 
-ISO timestamps сортуються за часом. Інтервал між сусідніми observation не довший 15 хв рахується відомим, коли стан збігається або наступна подія — підтверджений transition. Startup, суперечливі timestamps, непідтверджена зміна heartbeat чи довший розрив роблять проміжок UNKNOWN. Останній хвіст після observation ще не виміряний, навіть якщо live status не stale. Це обережна інтерполяція між даними датчика (`confidence=inferred`), а не доказ кожної секунди роботи електромережі.
+Помилка має поле `error`. Загальні причини включають 400 за неправильний JSON чи протокол, 401 за відсутні або відкликані права, 403 за відсутність дозволу Studio, 404 за недоступний ресурс, 413 за розмір тіла, 422 за невалідні поля чи діапазон, 429 за обмеження частоти, 500 за внутрішню помилку, 503 за недоступне джерело або конфігурацію. Невірний JSON ручного імпорту дає 422. Діапазон чи курсор EcoFlow перевіряються з 400. Конкретні статуси див. у кожній операції OpenAPI.
 
-Дні обрізаються UTC-границями `Europe/Kyiv`, включно з 23/25-годинними днями. UNKNOWN та майбутня частина дня виключені з actual duration. Кількість — кількість безперервних спостережених OFF-інтервалів; при розривах неможливо довести кількість фізичних відключень. Планові overlaps об’єднуються, щоб уникнути подвійного рахунку. Ручні UTC-інтервали однозначні; неоднозначний repeated wall time YASNO відхиляється.
+Граничний розмір у байтах становить 8192 для тіл Viewer і live, 65536 для Sensor та ручного імпорту, 262144 для пакетів колекторів. Адміністративні й Viewer-запити ділять обмеження 60 запитів на IP за хвилину, окремо обмін коду має межу 10. Для невдалих звичайних авторизацій діє межа 30. Повтор після невизначеної доставки можливий. Використовуйте ідентифікатори подій для усунення дублів.
 
-### Cache та помилки
+## Перевірка контракту
 
-Timeline/summary мають ETag, підтримують If-None-Match/304 і private revalidation. GET порівнює weak/strong tags за вмістом, приймає список validators і `*` після успішної авторизації: це зберігає revalidation після компресії на Cloudflare edge ([RFC 9110 §13.1.2](https://www.rfc-editor.org/rfc/rfc9110.html#name-if-none-match)). Інші відповіді no-store для HTTP-проксі. Viewer окремо зберігає максимум 100 приватних cache snapshots, прив’язаних до server/session, і позначає offline/last sync; cached power з часом стає UNKNOWN, графік — STALE. Backup і device transfer вимкнені для приватних даних.
+Канонічний файл — [openapi.json](openapi.json). У каталозі `server` команда `node scripts/openapi.mjs --check` перевіряє структуру без запису. `node scripts/openapi.mjs` нормалізує формат після ручного редагування. `node scripts/openapi-ecoflow.mjs` оновлює тільки власні схеми і дев’ять GET EcoFlow. Для нового маршруту змініть контракт, перелік у валідаторі й тест `node --test test/openapi.test.js`.
 
-401 — відсутні/недійсні/відкликані credentials; 429 — persistent auth rate limit; 400 — некоректний JSON/HTTPS; 413 — ingest >64KB; 422 — невірні поля/дата/діапазон; 500 — безпечний generic internal_error. Viewer mutation body обмежене 8KB. Помилки не повертають токен чи service-account key. При non-2xx Android не видаляє Sensor outbox; ack потрібен із точною кількістю accepted.
-
-FCM/Telegram транспорта допускають повтор після невідомого результату запиту. Server queue/event IDs і клієнтська дедуплікація зменшують повтори; exactly-once доставка не гарантується. При зміні редакції reminders скасовуються; tentative/stale/emergency source не надсилає точних reminders. Live FCM вимагає власної Firebase-конфігурації та окремої перевірки.
-
-## Історичний handoff — наведені нижче TODO замінені контрактом 0.2.0 вище
-
-Authorization: `Authorization: Bearer <VIEWER_TOKEN>` (prototype read-only shared credential; replace with per-device pairing/token before deployment beyond personal use). `DEVICE_TOKEN` continues to authorize legacy sensor endpoint; separate it in production.
-
-- `GET /v1/status`: existing server contract. Returns `devices` and `schedule` status. UNKNOWN is not OFF.
-- `GET /v1/events?limit=50`: existing recent raw events. Paginate by cursor in next iteration, do not download all records forever.
-- `GET /v1/schedule`: newly implemented. `{state: FRESH|STALE|UNAVAILABLE,timezone:'Europe/Kyiv',fetched_at?,source_updated_at?,days:[{date_local,status,source}],slots:[{id,date_local,start_utc,end_utc,status,source}]}`. State FRESH only refers to ingestion freshness; inspect day status before reminding. Dates are only available where source data exists. Need server pagination/date filtering later.
-- `GET /v1/summary`: newly implemented. `{date_local,timezone,schedule_fresh,planned_outage_minutes,actual_outage_minutes:null,devices:[...]}`. **actual_outage_minutes is deliberately null until robust window/gap handling is implemented.** Today planned minutes are preliminary. Do not display as authoritative without day status check.
-
-### Required next API work (старий список handoff)
-- `GET /v1/timeline?date=YYYY-MM-DD` with derived segments `{start,end,state:POWER_ON|POWER_OFF|UNKNOWN,confidence:observed|inferred}` and separately planned intervals. For overnight spans, time intervals must be clipped to local day; handle DST days with 23/25 hours.
-- `GET /v1/analytics?from=&to=` computed on server from actual transition history; UNKNOWN must not count as outage.
-- `GET /v1/schedule/revisions` for each changed source response; avoid storing private address.
-- `POST /v1/viewer/pair`, `POST /v1/viewer/push-token`, `DELETE /v1/viewer/push-token`, `PATCH /v1/viewer/preferences`. Per-install authenticated session, not DEVICE_TOKEN; validate timezone and inputs; rate-limit; no arbitrary recipients.
-- Secure service-to-FCM HTTP v1 integration, retries, revocations, receipts/logging without leaking push tokens.
-- Stable versioned response schemas, pagination, ETags/cache policy and OpenAPI spec, including 401/429/5xx examples.
+Попередні редакції та пояснення збережено в [описі джерел](SCHEDULE_033.md), [аналітиці](ENERGY_INTELLIGENCE_050.md), [політиці сповіщень](NOTIFICATIONS_051.md), [повідомленнях про живлення](NOTIFICATIONS_052.md) і [журналі Viewer](VIEWER_040.md).

@@ -11,20 +11,28 @@ export function pushMessage(p,event,prefs,now=Date.now()) {
   let context=null;try{context=JSON.parse(p.context_json??'null');}catch{}
   const planned=p.category.startsWith('planned');
   const identity=planned?reminderId(context)??p.notification_key:p.notification_key;
-  const clock=value=>Number.isFinite(Date.parse(value))?new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value)):'—';
-  let title=event?(event.state==='POWER_ON'?'🟢 Світло є':'🔴 Світла немає'):p.category==='test'?'🔔 Тест push':p.category==='planned_start'?'🔴 Вимкнуть о '+clock(context?.start_utc):p.category==='planned_end'?'🟢 Увімкнуть о '+clock(context?.end_utc):p.category==='sensor'?'📡 Немає даних Sensor':'🔄 Графік змінено';
-  let body=event?(p.actual_info??''):planned?(p.category==='planned_start'&&context?.end_utc?'До '+when(context.end_utc,now):''):p.category==='schedule'?(context?.diff?p.text:''):p.category==='test'?'Тестове сповіщення':p.category==='sensor'?(p.notification_key.startsWith('stale:')?'Немає даних':'На зв’язку'):'';
-  if(p.category==='sensor') {
-    body='';
-    if (p.notification_key.startsWith('stale:ecoflow-usb:')) title='📡 Немає даних EcoFlow';
+  let title='🔄 Графік змінено',body='';
+  if(event) {
+    title=event.state==='POWER_ON'?'🟢 Світло є':'🔴 Світла немає';
+    body=p.actual_info??'';
+  } else if(planned) {
+    const start=p.category==='planned_start';
+    title=(start?'🔴 Вимкнуть ':'🟢 Увімкнуть ')+atTime(start?context?.start_utc:context?.end_utc,now);
+    if(start&&context?.end_utc)body='До '+when(context.end_utc,now);
+  } else if(p.category==='sensor') {
+    title=p.notification_key.startsWith('stale:ecoflow-usb:')?'📡 Немає даних EcoFlow':'📡 Немає даних Sensor';
+  } else if(p.category==='test') {
+    title='🔔 Тест push';
+    body='Тестове сповіщення';
+  } else if(p.category==='schedule'&&context?.diff) {
+    const smart=smartChange(context.diff,prefs.schedule_threshold_minutes,now);
+    if(smart)({title,body}=smart);
+    else body=p.text;
   }
-  const smart=p.category==='schedule'&&context?.diff?smartChange(context.diff,prefs.schedule_threshold_minutes,now):null;
-  if(smart){title=smart.title;body=smart.body;}
-  if(planned)title=(p.category==='planned_start'?'🔴 Вимкнуть ':'🟢 Увімкнуть ')+atTime(p.category==='planned_start'?context?.start_utc:context?.end_utc,now);
   const expires=event?new Date(Math.min(Date.parse(p.expires_at??new Date(now+60000).toISOString()),now+60000)).toISOString():p.expires_at??new Date(now+300000).toISOString();
   const data={event_id:p.notification_key,dedupe_id:identity,title,body,expires_at:expires,
     screen:planned||p.category==='schedule'?'forecast':'today',date:p.notification_key.match(/\d{4}-\d{2}-\d{2}/)?.[0]??kyivDate(new Date(now).toISOString())};
-  if(context?.change_id)data.change_id=context.change_id;
+  if(context?.change_id)data.change_id=context.grouped?'grouped-'+context.change_id:context.change_id;
   data.category=p.category;
   if(planned&&context)for(const key of ['group','start_utc','end_utc','kind'])data[key]=String(context[key]);
   const message={token:p.push_token,data,android:{priority:'HIGH',ttl:`${Math.max(0,Math.min(300,Math.floor((Date.parse(expires)-now)/1000)))}s`}};

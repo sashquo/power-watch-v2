@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { openSpool } from './spool.js';
+import { boundedText } from '../src/body.js';
 
 const runFile = promisify(execFile);
 const MIN_POLL_SECONDS = 15;
@@ -125,7 +126,10 @@ export function nutSample(stdout, observedAt, acIsGrid = false) {
       rawPower == null && temperature == null && load == null) {
     throw new Error('empty_nut_snapshot');
   }
-  if (runtime != null) metrics.discharge_remaining_min = Math.floor(runtime / 60);
+  if (runtime != null) {
+    metrics.discharge_remaining_s = runtime;
+    metrics.discharge_remaining_min = Math.floor(runtime / 60);
+  }
   if (load != null && load <= 100) metrics.load_pct = load;
   metrics.battery_direction = battery;
   metrics.grid_present = mainsEvidence(flags, acIsGrid);
@@ -182,11 +186,16 @@ async function sendNutRequest(config, samples, signal, request = fetch) {
   }
   const wait = retryDelay(response.headers.get('Retry-After'),Date.now());
   if (!response.ok) {
-    response.body?.cancel().catch(() => {});
-    throw Object.assign(new Error(`relay_http_${response.status}`),{wait});
+    let reason;
+    if (response.status === 400) {
+      try { reason = JSON.parse(await boundedText(response, 16384))?.error; } catch { /* retry */ }
+    } else response.body?.cancel().catch(() => {});
+    const issue = ['invalid_relay_sample','invalid_timestamp','invalid_packet_size'].includes(reason) ? reason
+      : response.status === 413 ? 'invalid_packet_size' : null;
+    throw Object.assign(new Error(`relay_http_${response.status}`),{wait,issue});
   }
   let acknowledgement;
-  try { acknowledgement = await response.json(); }
+  try { acknowledgement = JSON.parse(await boundedText(response, 16384)); }
   catch { throw new Error('relay_invalid_ack'); }
   if (acknowledgement?.accepted !== samples.length) throw new Error('relay_invalid_ack');
 }
@@ -210,9 +219,16 @@ function readyNutBatch(config, spool, now) {
       if (spool_scope !== config.spoolScope) throw new Error('nut_spool_scope_mismatch');
       return {row,sample};
     });
-    const current = batch.filter(({sample}) => Date.parse(sample.observed_at) >= now - MAX_PENDING_AGE_MS);
+    const current = batch.filter(({sample,row}) => {
+      const stamp = Date.parse(sample.observed_at);
+      if (!Number.isFinite(stamp) || stamp > now) {
+        spool.quarantine(row, 'nut_clock_invalid');
+        return false;
+      }
+      return stamp >= now - MAX_PENDING_AGE_MS;
+    });
     if (current.length === batch.length) return current;
-    spool.accept(batch.filter(item => !current.includes(item)).map(({row}) => row));
+    spool.accept(batch.filter(({sample}) => Date.parse(sample.observed_at) < now - MAX_PENDING_AGE_MS).map(({row}) => row));
     if (current.length) return current;
   }
 }
@@ -229,10 +245,23 @@ export async function sendQueuedNut(config, spool, signal, {send = sendNutReques
   const batch = readyNutBatch(config,spool,now());
   if (!batch.length) return 0;
   activeSpoolBatches.add(spool);
+  async function deliver(part) {
+    try {
+      await send(config,part.map(({sample}) => sample),signal);
+    } catch (error) {
+      if (!error.issue || signal?.aborted) throw error;
+      if (part.length === 1) {
+        spool.quarantine(part[0].row,error.issue);
+        return 0;
+      }
+      const split = Math.floor(part.length/2);
+      return await deliver(part.slice(0,split)) + await deliver(part.slice(split));
+    }
+    spool.accept(part.map(({row}) => row));
+    return part.length;
+  }
   try {
-    await send(config,batch.map(({sample}) => sample),signal);
-    spool.accept(batch.map(({row}) => row));
-    return batch.length;
+    return await deliver(batch);
   } finally {
     activeSpoolBatches.delete(spool);
   }
@@ -303,6 +332,7 @@ async function main(args) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.umask(0o077);
   main(process.argv.slice(2)).catch(error => {
     console.error(error.message);
     process.exitCode = 1;

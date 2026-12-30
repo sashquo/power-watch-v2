@@ -28,7 +28,9 @@ function makePacket(data = delivered, extra = {}) {
 }
 
 function toSample(data = delivered, extra) {
-  return sampleFromPacket(workerConfig.serial, 'quota', makePacket(data, extra), observed);
+  const result = sampleFromPacket(workerConfig.serial, 'quota', makePacket(data, extra), observed);
+  result.sample.spool_scope = workerConfig.spoolScope;
+  return result;
 }
 
 function createFakeMqtt(events, {drop = false} = {}) {
@@ -143,7 +145,27 @@ test('retries the exact Worker batch after rate limit or invalid acknowledgement
   assert.equal(spool.usage().rows,1);
   await deliverBatch(options,rows);
   assert.equal(spool.usage().rows,0);
-  assert.deepEqual(calls.map(c=>JSON.parse(c)),Array(3).fill({samples:[data]}));
+  const {spool_scope,...outgoing} = data;
+  assert.deepEqual(calls.map(c=>JSON.parse(c)),Array(3).fill({samples:[outgoing]}));
+});
+
+test('official queue refuses changed origins, stations and unscoped records while allowing key rotation', async () => {
+  const sample = toSample().sample;
+  const send = (config, data) => makeWorkerClient(config, async (_url, options) => {
+    calls++;
+    assert.equal('spool_scope' in JSON.parse(options.body).samples[0],false);
+    return Response.json({accepted:1});
+  }).send([{sample_json:JSON.stringify(data)}],new AbortController().signal);
+  let calls = 0;
+  for (const override of [{POWER_WATCH_ORIGIN:'https://new.example'},{ECOFLOW_SERIAL:'NEWSTATION'}]) {
+    const other = configFromEnv({...baseEnv,...override});
+    assert.notEqual(workerConfig.spool,other.spool);
+    await assert.rejects(send(other,sample),/official_spool_scope_mismatch/);
+  }
+  await assert.rejects(send(workerConfig,{...sample,spool_scope:undefined}),/official_spool_scope_mismatch/);
+  assert.equal(calls,0);
+  await send(configFromEnv({...baseEnv,ECOFLOW_INGEST_TOKEN:'r'.repeat(40)}),sample);
+  assert.equal(calls,1);
 });
 
 test('quarantines a rejected packet and delivers the other packets in its batch',async t => {
@@ -233,6 +255,7 @@ test('actual MQTT client emits a QoS 1 PUBACK after the SQLite commit', {timeout
         if (command === 4) {
           assert.deepEqual(frame, Buffer.from([0x40,2,0,42]));
           assert.deepEqual(JSON.parse(spool.nextBatch()[0].sample_json).payload, {cmsBattSoc:70});
+          assert.equal(JSON.parse(spool.nextBatch()[0].sample_json).spool_scope,workerConfig.spoolScope);
           queueMicrotask(() => abort.abort());
         }
       }

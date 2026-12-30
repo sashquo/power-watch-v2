@@ -2,7 +2,7 @@ import {putLive} from './ecoflow-studio.js';
 import {boundedText} from './body.js';
 import {selectedGroup, defaultGroup, matchesScheduleGroup} from './locations.js';
 import {kyivDate, mergeIntervals} from './schedule.js';
-import {bearer, equal, session} from './security.js';
+import {bearer, equal, hash, session} from './security.js';
 import {createEcoFlowClient, ecoFlowBrokerOptions, validEcoFlowSerial} from './ecoflow-transport.js';
 import {RELAY_DEVICE, RELAY_MODEL, RELAY_PATH, validRelaySource, RelayInputError, relaySample} from './ecoflow-relay.js';
 import {
@@ -115,6 +115,30 @@ function makeClient(env) {
   return createEcoFlowClient({accessKey: env.ECOFLOW_ACCESS_KEY, secretKey: env.ECOFLOW_SECRET_KEY});
 }
 
+function officialConfigured(env) {
+  if (!validEcoFlowSerial(env.ECOFLOW_SERIAL)) return false;
+  try { makeClient(env); return true; }
+  catch { return false; }
+}
+
+// A single D1 cannot identify two stations by their shared model name.
+// Pin the private identity and wiring policy once, independently of tokens.
+async function matchesScope(env, bind = false) {
+  const relay = isRelay(env);
+  const source = relay ? env.ECOFLOW_RELAY_SOURCE_ID : env.ECOFLOW_SERIAL;
+  const id = activeDevice(env);
+  const digest = await hash(JSON.stringify([1, provider(env), source, env.ECOFLOW_AC_IS_GRID==='true',
+    relay ? null : env.ECOFLOW_FIELD_MAP ?? null]));
+  const get = () => env.DB.prepare('SELECT fingerprint FROM ecoflow_scopes WHERE device_id=?').bind(id).first();
+  let row = await get();
+  if (!row && bind) {
+    await env.DB.prepare('INSERT OR IGNORE INTO ecoflow_scopes(device_id,fingerprint,bound_at) VALUES(?,?,?)')
+      .bind(id,digest,iso(Date.now())).run();
+    row = await get();
+  }
+  return row ? equal(row.fingerprint,digest) : !bind;
+}
+
 function knownOnline(value) {
   if (value === true || value === 1 || value === '1') return true;
   if (value === false || value === 0 || value === '0') return false;
@@ -150,9 +174,12 @@ function ingestSample(sample, env, now) {
   if (received > now + MINUTE || received < now - MAX_BACKFILL || Date.parse(observedAt) > received + MINUTE ||
       Date.parse(observedAt) < now - MAX_BACKFILL) throw new InputError('timestamp_out_of_range');
   const retained = sample.retained === true;
-  const fields = retained ? {} : topicFields(sample.payload, sample.channel);
-  const online = retained ? null : sample.channel === 'status' ? knownOnline(sample.payload.params?.status)
-    : Object.keys(fields).length ? true : null;
+  // The broker can replay an old non-retained frame after reconnect. Receipt
+  // time alone cannot prove when a station measured the quota.
+  const verified = !retained && sample.observed_at != null;
+  const fields = verified ? topicFields(sample.payload, sample.channel) : {};
+  const online = !verified ? null : sample.channel === 'status' ? knownOnline(sample.payload.params?.status)
+    : normalizeEcoFlow(fields,{...fieldOptions(env),observedAt,now:observedAt}).quality.fresh ? true : null;
   return {
     deviceId: DEVICE, source: 'mqtt', observedAt, receivedAt, payload: sample.payload,
     fields, online,
@@ -170,7 +197,7 @@ function fieldsAfterOffline(latest) {
 function stateFor(latest, options, now) {
   const fields = fieldsAfterOffline(latest);
   const availabilityAt = latest?.online_observed_at;
-  const at = availabilityAt && availabilityAt > (latest.observed_at ?? '') ? availabilityAt : latest?.observed_at;
+  const at = availabilityAt ?? latest?.observed_at;
   const freshness = now - numericTime(availabilityAt);
   const online = freshness >= 0 && (latest?.online === false || freshness <= FRESH) ? latest.online : null;
   // quota/all can return a cached snapshot with no device observation time.
@@ -190,6 +217,17 @@ async function project(db, deviceId, options, now) {
   const latest = await getEcoFlowLatest(db, deviceId);
   if (!latest) return;
   await recordEcoFlowState(db, deviceId, stateFor(latest, options, now), {revision: latest.revision, now});
+}
+
+async function publish(db, sample, options, now) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const result = await ingestEcoFlow(db,{...sample,requireProjection:true});
+    // Heal an interrupted projection before retrying a new write. This also
+    // handles duplicate delivery after a successful commit and a lost ACK.
+    if (result.blocked || !sample.retained) await project(db,sample.deviceId,options,Math.max(now,Date.now()));
+    if (!result.blocked) return result;
+  }
+  throw new Error('ecoflow_projection_busy');
 }
 
 async function handleCollector(request, env, respond, path) {
@@ -239,15 +277,14 @@ async function handleCollector(request, env, respond, path) {
     return respond({error: reason}, status);
   }
 
+  if (!await matchesScope(env,true)) return respond({error:'ecoflow_scope_mismatch'},503);
   let inserted = 0;
   for (const sample of samples) {
-    const result = await ingestEcoFlow(env.DB, sample);
+    const result = await publish(env.DB, sample, options, now);
     if (result.inserted) inserted++;
     if (result.inserted && result.projectionOmitted) await recordEcoFlowDiagnostic(env.DB, {
       kind:'ingest', code:'raw_only_large_projection', source:sample.source, deviceId:sample.deviceId, at:now
     });
-    // Also heals projection if a prior request stored the packet before losing its response.
-    if (!sample.retained) await project(env.DB, sample.deviceId, options, now);
   }
   return respond({accepted: samples.length, inserted});
 }
@@ -312,7 +349,7 @@ function pointStream(items, options) {
   let online = null;
   let onlineAt = null;
   let offlineAt = null;
-  const fields = Object.create(null);
+  let fields = Object.create(null);
   const points = [];
   for (const item of items) {
     const clock = item.observed_at;
@@ -321,14 +358,16 @@ function pointStream(items, options) {
       online = item.online;
       onlineAt = clock;
     }
-    if (item.source === 'relay' && item.online === false) offlineAt = clock;
-    for (const [path, value] of Object.entries(item.fields)) {
+    if (item.online === false) {
+      offlineAt = clock;
+      fields = Object.create(null);
+    }
+    for (const [path, value] of Object.entries(offlineAt && clock <= offlineAt ? {} : item.fields)) {
       const previous = fields[path];
       if (previous?.observed_at === clock && numericTime(previous.received_at) > received) continue;
       fields[path] = {value, observed_at: clock, received_at: item.received_at, source: item.source};
     }
-    points.push(stateFor({fields, observed_at: clock, online, online_observed_at: onlineAt,
-      relay_offline_at:offlineAt}, options, numericTime(clock)));
+    points.push(stateFor({fields, observed_at: clock, online, online_observed_at: onlineAt}, options, numericTime(clock)));
   }
   return points;
 }
@@ -349,6 +388,7 @@ async function readViewer(request, env, respond, route) {
   let options;
   try { options = fieldOptions(env); }
   catch { return respond({error:'invalid_field_map'},503); }
+  if (!await matchesScope(env)) return respond({error:'ecoflow_scope_mismatch'},503);
 
   if (route === 'telemetry' || route === 'status' || route === 'autonomy') {
     const latest = await getEcoFlowLatest(env.DB, deviceId);
@@ -356,15 +396,18 @@ async function readViewer(request, env, respond, route) {
     if (route === 'status') {
       const diagnostics = await readEcoFlowDiagnostics(env.DB, deviceId, {limit: 12});
       return respond({...meta(env), model: relay ? RELAY_MODEL : MODEL,
-        configured: relay ? relayConfigured(env) : validEcoFlowSerial(env.ECOFLOW_SERIAL),
+        configured: relay ? relayConfigured(env) : officialConfigured(env),
+        readiness:{rest:!relay && officialConfigured(env),
+          mqtt:!relay && officialConfigured(env) && validCollectorToken(env.ECOFLOW_INGEST_TOKEN,env),
+          model_verified:false},
         state: viewerState(state, env.ECOFLOW_SERIAL), diagnostics});
     }
     if (route === 'telemetry') {
       const fields = withoutPrivateFields(fieldsAfterOffline(latest), env.ECOFLOW_SERIAL);
-      const current = relay ? Object.fromEntries(Object.entries(fields).filter(([, field]) => {
+      const current = Object.fromEntries(Object.entries(fields).filter(([, field]) => {
         const age = now - numericTime(field.observed_at);
         return state.quality.fresh && age >= 0 && age <= FRESH;
-      })) : fields;
+      }));
       return respond({...meta(env), state: viewerState(state, env.ECOFLOW_SERIAL),
         projection_truncated: latest?.fields_truncated ?? false,
         projection_dropped_fields: latest?.fields_dropped_count ?? 0,
@@ -440,6 +483,7 @@ async function handleLive(request, env, respond) {
   } catch (e) {
     return respond({error:'invalid_live_sample'}, e.message==='payload_too_large'?413:400);
   }
+  if (!await matchesScope(env,true)) return respond({error:'ecoflow_scope_mismatch'},503);
   return respond(await putLive(env.DB,sample,now));
 }
 
@@ -454,7 +498,7 @@ export async function ecoFlowRoute(request, env, respond, path) {
 }
 
 async function poll(env, options, now) {
-  if (!validEcoFlowSerial(env.ECOFLOW_SERIAL) || !env.ECOFLOW_ACCESS_KEY || !env.ECOFLOW_SECRET_KEY) {
+  if (!officialConfigured(env)) {
     if (await claimEcoFlowJob(env.DB, 'missing_config', {now, intervalMs: HOUR})) {
       await recordEcoFlowDiagnostic(env.DB, {kind: 'poll', code: 'missing_config', source: 'rest', deviceId: DEVICE, at: now});
     }
@@ -474,9 +518,12 @@ async function poll(env, options, now) {
         const list = await client.listDevices();
         const found = Array.isArray(list.data) ? list.data.find(row => row?.sn === env.ECOFLOW_SERIAL) : null;
         online = knownOnline(found?.online);
-        if (!found) await recordEcoFlowDiagnostic(env.DB, {
-          kind: 'device_list', code: 'serial_not_listed', source: 'rest', deviceId: DEVICE, at: now
-        });
+        if (!found) {
+          await recordEcoFlowDiagnostic(env.DB, {
+            kind: 'device_list', code: 'serial_not_listed', source: 'rest', deviceId: DEVICE, at: now
+          });
+          return;
+        }
       } catch (error) {
         await recordFailure(env.DB, 'device_list', 'rest', error, now);
         if (upstreamStatus(error) === 429) throw error;
@@ -484,20 +531,17 @@ async function poll(env, options, now) {
     }
     // A status-only observation must be retained even if the subsequent quota call fails.
     if (online !== null) {
-      await ingestEcoFlow(env.DB, {deviceId: DEVICE, source: 'rest', observedAt: iso(now), receivedAt: iso(now),
-        payload: {online}, fields: {}, online, timestampBasis: 'received'});
-      await project(env.DB, DEVICE, options, now);
+      await publish(env.DB, {deviceId: DEVICE, source: 'rest', observedAt: iso(now), receivedAt: iso(now),
+        payload: {online}, fields: {}, online, timestampBasis: 'received'}, options, now);
       if (!online) return;
     }
     const body = await client.getAllQuota(env.ECOFLOW_SERIAL);
     if (!object(body?.data) || Object.keys(body.data).length === 0) throw new Error('quota_empty');
     const receivedAt = iso(Date.now());
-    const result = await ingestEcoFlow(env.DB, {deviceId: DEVICE, source: 'rest', observedAt: receivedAt, receivedAt,
-      payload: body, fields: flattenEcoFlowPayload(body.data), online: null, timestampBasis: 'received'});
-    if (result.inserted && result.projectionOmitted) await recordEcoFlowDiagnostic(env.DB, {
-      kind:'poll', code:'raw_only_large_projection', source:'rest', deviceId:DEVICE, at:now
-    });
-    await project(env.DB, DEVICE, options, Date.now());
+    // REST snapshots have no verified measurement clock. Archive them for
+    // diagnosis without replacing actual MQTT fields or extending freshness.
+    await ingestEcoFlow(env.DB, {deviceId: DEVICE, source: 'rest', observedAt: receivedAt, receivedAt,
+      payload: body, fields: {}, online: null, timestampBasis: 'received'});
   } catch (error) {
     await recordFailure(env.DB, 'poll', 'rest', error, now);
     if (upstreamStatus(error) === 429 || error?.retryAfterMs) {
@@ -518,12 +562,18 @@ async function aggregate(env, deviceId, options, now) {
     const window = await loadEcoFlowAggregationWindow(db, deviceId, {from, to, lookbackMs:FRESH, lookaheadMs:FRESH});
     const statistics = window.truncated ? {status:'sample_limit'} :
       computeEcoFlowAnalytics(pointStream(window.items, options), {from, to, maxGapMs:FRESH});
+    if (statistics.outages?.length > 256) {
+      statistics.outages = statistics.outages.slice(0,256);
+      statistics.outages_truncated = true;
+      await recordEcoFlowDiagnostic(db, {kind:'aggregate', code:'outages_truncated', source:'worker', deviceId, at:now});
+    }
     await putEcoFlowAggregate(db, deviceId, {from, to, statistics, dirtyRevision: bucket.revision});
   }
 }
 
 export async function runEcoFlowCron(env, now = Date.now()) {
   if (!isEnabled(env) || !['official', 'relay'].includes(provider(env))) return;
+  if (await claimEcoFlowJob(env.DB, 'retention', {now, intervalMs: 5 * MINUTE})) await pruneEcoFlow(env.DB, {now});
   const deviceId = activeDevice(env);
   let options;
   try { options = fieldOptions(env); }
@@ -533,10 +583,13 @@ export async function runEcoFlowCron(env, now = Date.now()) {
     }
     return;
   }
+  if (!await matchesScope(env,!isRelay(env) && officialConfigured(env))) {
+    await recordEcoFlowDiagnostic(env.DB, {kind:'configuration', code:'scope_mismatch', source:'worker', deviceId, at:now});
+    return;
+  }
   if (!isRelay(env)) await poll(env, options, now);
   await project(env.DB, deviceId, options, now);
   if (await claimEcoFlowJob(env.DB, 'aggregate_' + deviceId, {now, intervalMs: 5 * MINUTE})) {
     await aggregate(env, deviceId, options, now);
   }
-  if (await claimEcoFlowJob(env.DB, 'retention', {now, intervalMs: 5 * MINUTE})) await pruneEcoFlow(env.DB, {now});
 }

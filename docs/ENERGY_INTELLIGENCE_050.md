@@ -1,4 +1,4 @@
-# Update 2 / Viewer and Worker 0.5.0
+# Архів · Update 2 / Viewer and Worker 0.5.0
 
 Scope: preserve 0.4 UI and Sensor. Add immutable schedule change history, interval comparison, thresholded contextual push, local schedule stability and a separate energy information page. External API keys will be connected after the APK, as requested on 2026-10-18. No paid subscription is enabled.
 

@@ -16,7 +16,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import android.content.Intent
 import android.net.Uri
-import org.json.JSONObject
 
 @Composable fun ExpandablePanel(title: String,initiallyOpen: Boolean=false,content: @Composable ColumnScope.()->Unit) {
     var expanded by rememberSaveable(title) { mutableStateOf(initiallyOpen) }
@@ -28,19 +27,11 @@ import org.json.JSONObject
         if(expanded)content()
     }
 }
-@Composable fun DayStatsContent(data: JSONObject?) {
-    if(data==null){Text("Чекаю перші апдейти датчика",color=Muted);return}
-    Metric("Планово без світла",minutes(data.nullableNumber("planned_outage_minutes")))
-    Metric("Виміряний час",minutes(data.nullableNumber("observed_minutes")),Blue)
-    Metric("Проміжків без світла",data.optInt("outage_count").toString())
-    Metric("Найдовший запис",minutes(data.nullableNumber("longest_outage_minutes")))
-    Text("Без даних не означає без світла.",color=Muted,style=MaterialTheme.typography.bodySmall)
-}
 @Composable fun LocationSettings(s: ViewerState,model: ViewerModel?) {
     val context=LocalContext.current
-    var street by rememberSaveable { mutableStateOf("") }
-    var house by rememberSaveable { mutableStateOf("") }
-    var streetId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var street by remember { mutableStateOf("") }
+    var house by remember { mutableStateOf("") }
+    var streetId by remember { mutableStateOf<Int?>(null) }
     var queue by rememberSaveable(s.group) { mutableStateOf(s.group) }
     Panel {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -48,7 +39,6 @@ import org.json.JSONObject
         }
         Text(s.location,fontWeight=FontWeight.SemiBold)
         Text("ДТЕК Київські електромережі · черга ${s.group.ifBlank { "не обрана" }}",color=Muted)
-        Text("Графік — для цієї адреси. Датчик — твоя розетка.",color=Muted,style=MaterialTheme.typography.bodySmall)
     }
     ExpandablePanel("Змінити адресу") {
         if(s.locationBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -61,7 +51,7 @@ import org.json.JSONObject
             OutlinedButton(onClick={model?.lookupAddress("houses",house,streetId)},enabled=!s.locationBusy&&house.isNotBlank()) { Text("Знайти будинок") }
             if(s.addressKind=="houses")s.addressItems.forEach { item->TextButton(onClick={house=item.getString("value");model?.lookupAddress("resolve",streetId=streetId,houseId=item.getInt("id"),street=street,house=house)}) { Text("Обрати ${item.getString("value")}") } }
         }
-        TextButton(onClick={context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.dtek-kem.com.ua/ua/shutdowns")))}) { Text("Глянути на ДТЕК") }
+        TextButton(onClick={context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.dtek-kem.com.ua/ua/shutdowns")))}) { Text("Перевірити на сайті ДТЕК") }
     }
     ExpandablePanel("Обрати чергу вручну") {
         Text("Чергу візьми з ДТЕК. Адресу це не перевіряє.",style=MaterialTheme.typography.bodySmall,color=Muted)

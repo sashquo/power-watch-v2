@@ -64,15 +64,12 @@ internal object SensorTransport {
     }
 
     // An empty batch validates the credential without creating sensor observations.
-    fun probe(config: SensorConfig): String {
-        val result = post(config.url, config.token, "{\"events\":[]}")
-        return if (result.status == 422 && result.error == "invalid_events") {
-            "З’єднання працює, ключ Sensor прийнято. Тестових подій не створено."
-        } else httpMessage(result.status)
-    }
+    fun probe(config: SensorConfig): SensorReply =
+        post(config.url, config.token, "{\"events\":[]}")
 
     fun httpMessage(status: Int): String = when (status) {
         401, 403 -> "HTTP $status: сервер не прийняв ключ Sensor. Перевірте налаштування підключення."
+        410 -> "Сервер більше не приймає дані цього датчика. Чергу збережено."
         429 -> "HTTP 429: сервер обмежив частоту. Черга збережена до наступної спроби."
         422 -> "HTTP 422: сервер відхилив пакет. Перший пакет лишився в черзі. Перевірте дату й час телефона."
         in 300..399 -> "HTTP $status: сервер перенаправляє запит. Потрібна пряма HTTPS-адреса Worker."

@@ -80,8 +80,15 @@ try {
 
   // Explicit wiring is essential even for a station reporting positive AC input.
   const first = telemetryScenarios[0];
+  const configured = env.DB;
+  env.DB = new TestDB();
+  const unverified = await request('/v1/admin/pairing-code',{token:adminToken,body:{},expected:201});
+  const unverifiedViewer = await request('/v1/viewer/pair',
+    {body:{code:unverified.code,installation_id:randomUUID()},expected:201});
   await publish(first.fields);
-  assert.equal((await status()).grid,'GRID_UNKNOWN');
+  assert.equal((await request('/v1/ecoflow/status',{token:unverifiedViewer.token})).state.grid,'GRID_UNKNOWN');
+  env.DB.db.close();
+  env.DB = configured;
   env.ECOFLOW_AC_IS_GRID = 'true';
   env.ECOFLOW_FIELD_MAP = JSON.stringify(simulatedGridMapping);
   for (const scenario of telemetryScenarios) {
@@ -129,7 +136,8 @@ try {
   await runEcoFlowCron(env,clock);
   state = await status();
   assert.equal(state.availability,'DEVICE_ONLINE');
-  assert.equal(state.metrics.input_total_w,780);
+  assert.equal(state.metrics.input_total_w,null);
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) n FROM ecoflow_raw_payloads WHERE json_extract(payload_json,'$.data.powInSumW')=780").get().n,1);
   assert.equal(state.grid,'GRID_UNKNOWN');
   outcomes.push({scenario:'rest_fallback',availability:state.availability,grid:state.grid});
 

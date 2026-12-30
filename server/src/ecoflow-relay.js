@@ -57,6 +57,7 @@ export function relaySample(sample, now, utc, maxBytes) {
   return {deviceId: RELAY_DEVICE, model: RELAY_MODEL, source: 'relay', observedAt,
     receivedAt: new Date(now).toISOString(), timestampBasis: 'relay', payload,
     fields: sample.online === false ? {} : flattenEcoFlowPayload(measurements),
-    online: sample.online ?? (Object.values(metrics).some(value => value !== null) ? true : null),
+    online: sample.online ?? (Object.entries(metrics).some(([key,value]) =>
+      value != null && decodeEcoFlowMetric(key, value) != null) ? true : null),
     eventId: sample.id ?? null};
 }

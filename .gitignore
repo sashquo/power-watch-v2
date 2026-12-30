@@ -12,6 +12,7 @@
 **/*.jks
 **/*.keystore
 **/*.apk
+**/*.aab
 work/
 **/private-location.properties
 **/test-results/

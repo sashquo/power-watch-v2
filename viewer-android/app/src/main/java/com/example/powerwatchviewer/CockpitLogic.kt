@@ -66,16 +66,14 @@ fun placeAxisLabels(ticks: List<AxisTick>,start: Long,end: Long,width: Float,mea
 // A missing day between now and a future window cannot be silently treated as outage-free.
 fun cockpitNext(schedule: JSONObject?,state: String,now: Long): PlanChange? {
     if(state !in listOf("POWER_ON","POWER_OFF")||schedule==null)return null
-    val all=(schedule.optJSONArray("slots")?.objects()?:emptyList()).filter {it.optString("status")=="ScheduleApplies"}.mapNotNull {runCatching {Instant.parse(it.getString("start_utc")).toEpochMilli() to Instant.parse(it.getString("end_utc")).toEpochMilli()}.getOrNull()?.takeIf {p->p.second>p.first}}.sortedBy {it.first}
-    val merged=mutableListOf<Pair<Long,Long>>()
-    all.forEach {p->val last=merged.lastOrNull();if(last!=null&&p.first<=last.second)merged[merged.lastIndex]=last.first to maxOf(p.second,last.second) else merged+=p}
+    val merged = mergedOutageWindows(schedule)
     val target=if(state=="POWER_OFF")merged.firstOrNull {now>=it.first&&now<it.second} else merged.firstOrNull {it.first>now}
     target?:return null
     val days=schedule.optJSONArray("days")?.objects().orEmpty().associateBy {it.optString("date_local")}
-    var date=Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate();val last=Instant.ofEpochMilli(if(state=="POWER_OFF")now else target.first).atZone(Kyiv).toLocalDate()
+    var date=Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate();val last=Instant.ofEpochMilli(if(state=="POWER_OFF")target.second else target.first).atZone(Kyiv).toLocalDate()
     while(!date.isAfter(last)){if(days[date.toString()]?.optString("status") !in listOf("ScheduleApplies","NoOutages"))return null;date=date.plusDays(1)}
-    val fetched=runCatching {Instant.parse(schedule.getString("fetched_at")).toEpochMilli()}.getOrNull()?:return null
-    val fresh=schedule.optString("state")=="FRESH"&&now-fetched in 0 until 30*60000
+    if (timestamp(schedule.optString("fetched_at")) == null) return null
+    val fresh = planIsFresh(schedule, now)
     return PlanChange(if(state=="POWER_OFF")target.second else target.first,state=="POWER_OFF",target.second,fresh,target.first)
 }
 data class ChangeImpact(val title: String,val value: String?,val detail: String,val delta: Double?)

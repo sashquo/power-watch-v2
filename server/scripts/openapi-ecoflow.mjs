@@ -5,7 +5,8 @@ const ref = name => ({$ref:'#/components/schemas/' + name});
 const text = {type:'string'};
 const time = {type:'string',format:'date-time'};
 const nullable = {type:['number','null'],minimum:0};
-const object = properties => ({type:'object',properties});
+const object = (properties,optional=[]) => ({type:'object',properties,
+  required:Object.keys(properties).filter(key=>!optional.includes(key))});
 const param = (name,schema) => ({name,in:'query',required:false,schema});
 const get = (summary,schema,parameters) => ({
   summary,parameters,responses:{
@@ -24,42 +25,70 @@ const times = names => Object.fromEntries(names.split(' ').map(name=>[name,ecoTi
 const bool = {type:'boolean'};
 const count = {type:'integer',minimum:0};
 const ecoTime = {type:['string','null'],format:'date-time'};
-const ecoDevice = {const:'delta-3-max'};
-const ecoSource = {enum:['rest','mqtt']};
-const ecoClock = {enum:['vendor','received']};
+const ecoDevice = {enum:['delta-3-max','delta-3-max-plus']};
+const ecoSource = {enum:['rest','mqtt','relay']};
+const ecoClock = {enum:['vendor','received','relay']};
 const ecoRange = {from:time,to:time};
 const ecoScalar = {type:['number','boolean','null']};
 const ecoParams = [param('device_id',ecoDevice),param('from',time),param('to',time)];
 const ecoPageParams = [...ecoParams,param('limit',{type:'integer',minimum:1,maximum:50,default:50}),param('cursor',text)];
-const ecoResponse = fields => object({api_version:{const:1},mode:{const:'shadow'},device_id:ecoDevice,...fields});
+const ecoResponse = fields => ({
+  ...object({api_version:{const:1},mode:{const:'shadow'},device_id:ecoDevice,
+    provider:{enum:['official','relay']},...fields},['hours']),
+  oneOf:['official','relay'].map((provider,index)=>({properties:{
+    provider:{const:provider},device_id:{const:ecoDevice.enum[index]}
+  }}))
+});
 const ecoPage = schema => ecoResponse({...ecoRange,items:array(schema),next_cursor:{type:['string','null']}});
 const load = {average_w:nullable,peak_w:nullable,coverage_seconds:{type:'number',minimum:0}};
 const ecoStats = {
   ...times('from to'),samples:count,energy_wh:nullable,energy_kwh:nullable,load:object(load),
   input:object({...load,energy_wh:nullable}),
+  ac_input:object({...load,energy_wh:nullable}),
+  ac_output:object({...load,energy_wh:nullable}),
   discharge:object(numbers('average_w charge_w energy_wh charge_energy_wh coverage_seconds discharging_seconds charging_seconds soc_pct_per_hour soc_coverage_seconds soc_net_decline_pct')),
   outages:array(object({
     ...times('start_at last_off_at end_at grid_returned_at confirmed_through_at'),
     ...numbers('confirmed_seconds energy_wh average_load_w peak_load_w load_coverage_seconds battery_soc_start_pct battery_soc_end_pct'),
     onset_confirmed:bool,continues_from_before_range:bool,end_reason:text
   })),
-  coverage_hours:object({available:count,unavailable:count})
+  coverage_hours:object({available:count,unavailable:count}),
+  prior_return:object({last_off_at:time,grid_returned_at:time}),
+  outages_truncated:bool
 };
 spec.components.schemas.EcoFlowState = object({
   observed_at:ecoTime,availability:{enum:['DEVICE_UNKNOWN','DEVICE_ONLINE','DEVICE_OFFLINE']},
   grid:{enum:['GRID_UNKNOWN','GRID_ON','GRID_OFF']},
   battery:{enum:['BATTERY_UNKNOWN','BATTERY_CHARGING','BATTERY_DISCHARGING','BATTERY_IDLE']},
-  metrics:map({type:['number','boolean','string','array','null']}),
+  metrics:{...map({type:['number','boolean','string','array','null']}),properties:{
+    discharge_remaining_s:{...nullable,maximum:604800,description:'NUT battery.runtime in seconds, including zero.'},
+    discharge_remaining_min:{type:['integer','null'],minimum:0,maximum:10080}
+  }},
   quality:object({
     fresh:bool,metric_times:map(time),metric_sources:map(object({field:text,source:ecoSource})),
     grid_evidence:{anyOf:[{type:'null'},object({field:text,observed_at:time,source:ecoSource,basis:text})]},
     battery_evidence:{type:['string','null']},field_mapping_evidence:text
   })
 });
-spec.components.schemas.EcoFlowStatistics = object(ecoStats);
+spec.components.schemas.EcoFlowStatistics = object(ecoStats,
+  ['coverage_hours','ac_input','ac_output','prior_return','outages_truncated']);
+const studioReading = object({
+  observed_at:time, online:bool, hid_ok:bool, cdc_ok:bool, ac_present:{type:['boolean','null']},
+  ...numbers('battery_soc_pct battery_direction discharge_remaining_min charge_remaining_min input_total_w output_total_w battery_temperature_c ac_input_voltage_v ac_input_frequency_hz')
+});
+spec.components.schemas.EcoFlowStudioReading = studioReading;
+const studio = fields => object({api_version:{const:1},mode:{const:'shadow'},provider:{const:'relay'},
+  device_id:{const:'delta-3-max-plus'},as_of:time,fresh:bool,...fields});
 const ecoSpecs = {
+  studio:get('One authenticated USB observation per minute over the last hour',
+    studio({from:time,fresh_for_s:{const:150},items:{...array(ref('EcoFlowStudioReading')),maxItems:61}}),[]),
+  'studio/live':get('Renew the foreground USB lease and read the current five-second sample',
+    studio({fresh_for_s:{const:5},items:{...array(ref('EcoFlowStudioReading')),maxItems:1}}),[]),
+  'studio/ac':get('Station AC presence by elapsed minute since Kyiv midnight, excluding unknown minutes',
+    object({api_version:{const:1},date_local:{type:'string',format:'date'},from:time,as_of:time,
+      periods:array({type:'array',minItems:3,maxItems:3,prefixItems:[count,count,bool]})}),[]),
   status:get('Station availability, grid and battery state and integration diagnostics',ecoResponse({
-    model:text,configured:bool,state:ref('EcoFlowState'),
+    model:text,configured:bool,readiness:object({rest:bool,mqtt:bool,model_verified:bool}),state:ref('EcoFlowState'),
     diagnostics:array(object({
       ...strings('source kind code'), ...times('bucket_at first_at last_at'),
       occurrences:count,http_status:{type:['integer','null']}
@@ -95,9 +124,16 @@ const ecoSpecs = {
 };
 for (const [route,operation] of Object.entries(ecoSpecs)) {
   operation.description = 'Paired Viewer session. EcoFlow runs in shadow mode and is disabled by default.';
-  for (const [status,description] of [[404,'EcoFlow disabled or unknown device'],[405,'Method not allowed'],[503,'Invalid field mapping']]) {
+  for (const [status,description] of [[404,'EcoFlow disabled or unknown device'],[405,'Method not allowed'],[503,'Invalid configuration or source scope mismatch']]) {
     operation.responses[status] = {description,content:{'application/json':{schema:ref('Error')}}};
   }
-  spec.paths['/v1/ecoflow/'+route] = {get:operation};
+  const path = '/v1/ecoflow/'+route;
+  if (route.startsWith('studio')) {
+    operation.description = 'Requires an explicitly granted main Viewer session. No query parameters.';
+    for (const [status,description] of [[400,'Unexpected query'],[403,'Session not granted'],[503,'Studio unavailable']]) {
+      operation.responses[status] = {description,content:{'application/json':{schema:ref('Error')}}};
+    }
+  }
+  spec.paths[path] = {...spec.paths[path],get:operation};
 }
 writeFileSync(output, JSON.stringify(spec, null, 2) + '\n');

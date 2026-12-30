@@ -1,4 +1,4 @@
-# Viewer / Worker 0.3.2 — контракт
+# Архів · Viewer / Worker 0.3.2 — контракт
 
 Sensor APK та формат ingest не змінюються. Старі Viewer endpoint-и сумісні.
 

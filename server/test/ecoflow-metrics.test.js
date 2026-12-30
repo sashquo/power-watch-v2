@@ -270,3 +270,29 @@ test('autonomy and forecast report their bases, reserve and deficit independentl
     cmsBattSoc:20,cmsChgDsgState:1})],{now:at(0),plannedRestorationAt:time(60)});
   assert.equal(stillHasInput.estimated_minutes,null);
 });
+
+test('ETA ages from its own timestamp and cannot follow a changed mode or a load step',()=>{
+  const start=sample(0,{cmsBattSoc:60,powOutSumW:100,cmsChgDsgState:1,cmsDsgRemTime:3});
+  const current={...start,observed_at:time(2)};
+  const charging=sample(1,{cmsBattSoc:60,cmsChgDsgState:2,cmsChgRemTime:4});
+  const estimate=rows=>computeEcoFlowAutonomy(rows,{now:at(2)});
+  assert.equal(estimate([start,current]).estimated_minutes,1);
+  assert.equal(estimate([start,charging,current]).estimated_minutes,null);
+  assert.equal(estimate([start,{...current,metrics:{...current.metrics,output_total_w:1100}}]).estimated_minutes,null);
+  assert.equal(computeEcoFlowAutonomy([start],{now:at(4)}).estimated_minutes,0);
+  assert.equal(estimate([charging,current,{...charging,observed_at:time(2)}]).charging_eta_minutes,null);
+});
+
+test('adjacent UTC hours recover a return without bridging an unmeasured minute',()=>{
+  for (const restored of [60,61,65]) {
+    const rows=[sample(57,{sampleAcFlag:7}),sample(58,{sampleAcFlag:8}),
+      sample(59,{sampleAcFlag:8}),sample(restored,{sampleAcFlag:7})];
+    const hours=[0,60].map(from=>({from:time(from),to:time(from+60),
+      statistics:computeEcoFlowAnalytics(rows,{from:time(from),to:time(from+60)})}));
+    const direct=computeEcoFlowAnalytics(rows,{from:time(0),to:time(120)});
+    const combined=combineEcoFlowHourlyAnalytics(hours);
+    assert.deepEqual(combined.outages,direct.outages);
+    assert.equal(combined.outages[0].confirmed_seconds,60);
+    assert.equal(combined.outages[0].end_reason,restored<65?'grid_restored':'observation_gap');
+  }
+});

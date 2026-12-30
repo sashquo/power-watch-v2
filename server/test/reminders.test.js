@@ -29,7 +29,10 @@ test('Tentative/emergency/NoOutages never get exact-time notices; Kyiv DST date 
 });
 test('Cron near-end catchup is durable and does not repeat on following minutes',async t=>{
   t.mock.timers.enable({apis:['Date'],now:at('12:49')});
-  const e={DB:new TestDB()};await manualImport(e,{verified:true,days:[{date_local:'2026-01-08',status:'ScheduleApplies',slots:[slot]}]});
+  const e={DB:new TestDB(),YASNO_GROUP:'1.1',YASNO_MAPPING_VERIFIED:'true'};
+  const iso=new Date().toISOString();
+  await e.DB.prepare("INSERT INTO device_state(device_id,last_known_state,last_observed_at,last_received_at) VALUES('test','POWER_OFF',?,?)").bind(iso,iso).run();
+  await manualImport(e,{verified:true,days:[{date_local:'2026-01-08',status:'ScheduleApplies',slots:[slot]}]});
   await handler.scheduled({},e);t.mock.timers.setTime(at('12:50'));await handler.scheduled({},e);
-  const notices=[...e.DB.notices.values()].filter(n=>n.category==='planned_end');assert.equal(notices.length,1);assert.equal(notices[0].text,'Увімкнуть о 15:00');
+  const notices=[...e.DB.notices.values()].filter(n=>n.category==='planned_end');assert.equal(notices.length,1);assert.equal(notices[0].canceled_at,null);assert.equal(notices[0].text,'Увімкнуть о 15:00');
 });

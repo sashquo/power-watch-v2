@@ -58,11 +58,12 @@ internal class EcoFlowSetup(
 
     private fun render() {
         val label = prefs.getString(EcoFlowMonitorService.LABEL, "Станцію ще не вибрано")
-        val status = prefs.getString(EcoFlowMonitorService.STATUS,null)
+        val status = activity.ecoFlowSummary().takeIf { it != label }
         val delivery = prefs.getString(EcoFlowMonitorService.DELIVERY,null)
         val hasStation = prefs.contains(EcoFlowMonitorService.ADDRESS)
         val enabled = prefs.getBoolean(EcoFlowMonitorService.ENABLED,false)
-        message.text = listOfNotNull(label,status,delivery).joinToString("\n")
+        val details = listOfNotNull(label, status, delivery).joinToString("\n")
+        if (message.text.toString() != details) message.text = details
         confirm.isEnabled = hasStation
         toggle.isEnabled = hasStation
         toggle.text = if (enabled) "Зупинити фоновий збір" else "Увімкнути фоновий збір"
@@ -102,9 +103,10 @@ internal class EcoFlowSetup(
                         .putString(EcoFlowMonitorService.ADDRESS, choice.address)
                         .putString(EcoFlowMonitorService.STATUS, "Станцію вибрано")
                     if (!sameDevice) {
-                        edit.putBoolean(EcoFlowMonitorService.ENABLED, false)
+                        edit.putLong(EcoFlowMonitorService.SELECTION, EcoFlowRelay.selectionRevision(activity) + 1)
+                            .putBoolean(EcoFlowMonitorService.ENABLED, false)
                             .remove(EcoFlowMonitorService.PERCENT).remove(EcoFlowMonitorService.OBSERVED)
-                            .remove(EcoFlowMonitorService.DELIVERY)
+                            .putString(EcoFlowMonitorService.DELIVERY, "Для надсилання підтвердь джерело й ключ станції.")
                     }
                     edit.apply()
                     render()
@@ -115,8 +117,8 @@ internal class EcoFlowSetup(
     }
 
     private fun start(once: Boolean) = withPermission {
+        EcoFlowUploadJob.resume(activity)
         if (!EcoFlowMonitorService.start(activity, once)) {
-            prefs.edit().putString(EcoFlowMonitorService.STATUS,"Android не дозволив запустити читання").apply()
             if (!once) prefs.edit().putBoolean(EcoFlowMonitorService.ENABLED,false).apply()
         }
         render()
@@ -140,6 +142,8 @@ internal class EcoFlowSetup(
         val fields = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val source = EditText(activity).apply { hint = "Джерело"; setSingleLine(); setText(EcoFlowRelay.source(activity)) }
         val token = EditText(activity).apply {
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             hint = "Ключ телеметрії"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS

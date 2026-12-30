@@ -16,6 +16,11 @@ footer[role=button] { position:relative; }
 .app .studio .upcoming{margin:13px 0 20px;cursor:pointer}
 .app .upcoming .events{margin-bottom:12px;animation:none;opacity:1;transform:none}
 .app .upcoming .ev{flex:1 1 0;min-width:0;padding:10px 12px;gap:4px}
+.app .events[data-compact] .ev .t{font-size:19px}
+.app .events[data-compact] .ev .k{font-size:9px;gap:3px}
+.app .events[data-compact] .ev .k svg{width:10px}
+.app .chg{grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr) fit-content(9em)}
+.app .ch s,.app .ch .nw{overflow-wrap:anywhere}
 .app .upcoming .ev .k{letter-spacing:.01em;line-height:1.4}
 .app .upcoming .ev .t{font-variant-numeric:tabular-nums}
 .upcoming .ev .s{line-height:1.3;letter-spacing:0;color:#bdc0c9;font-size:10px}

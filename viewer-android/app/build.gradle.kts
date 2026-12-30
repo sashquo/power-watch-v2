@@ -1,21 +1,19 @@
-import java.util.Properties
-import java.io.InputStreamReader
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }
 val studioSandbox = providers.gradleProperty("studioSandbox").isPresent
 if (!studioSandbox && file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
 android { namespace = "com.example.powerwatchviewer"; compileSdk = 35
  defaultConfig {
-   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 34; versionName = "1.5.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 35; versionName = "1.5.2"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
    if (studioSandbox) applicationId = "com.example.powerwatchviewer.studiotest"
-   val location = Properties().apply { rootProject.file("private-location.properties").takeIf { it.exists() }?.takeUnless { studioSandbox }?.inputStream()?.use { load(InputStreamReader(it, Charsets.UTF_8)) } }
-   fun literal(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
-   buildConfigField("String", "DEFAULT_STREET", literal(location.getProperty("street", "")))
-   buildConfigField("String", "DEFAULT_HOUSE", literal(location.getProperty("house", "")))
    buildConfigField("String", "DEFAULT_GROUP", "\"37.1\"")
  }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
  buildFeatures { compose = true; buildConfig = true }
+}
+// Instrumentation fixtures replace the target app's session and alarm queue.
+androidComponents.beforeVariants { variant ->
+    if (!studioSandbox) variant.enableAndroidTest = false
 }
 dependencies {
  implementation("com.garmin.connectiq:ciq-companion-app-sdk:2.2.0@aar")

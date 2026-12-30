@@ -73,7 +73,7 @@ test('New change APIs require authorization and cross-group details cannot be re
 test('Stability distinguishes successful checks, versions and meaningful local changes',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.parse(at(30))});const e=env();
   await recordVersion(e,'1.1',plan([[60,120]]),at(0));await recordVersion(e,'1.1',plan([[65,120]]),at(1));await recordVersion(e,'1.1',plan([[90,120]]),at(2));
-  await e.DB.prepare('INSERT INTO provider_checks(checked_at,source) VALUES(?,?)').bind(at(3),'TEST').run();
+  await e.DB.prepare('INSERT INTO provider_group_checks(checked_at,group_id) VALUES(?,?)').bind(at(3),e.YASNO_GROUP).run();
   const r=await stability(e,url('/v1/schedule/stability?from=2026-10-18&to=2026-10-18'),10);
   assert.equal(r.checks.last_24h,1);assert.equal(r.revisions.last_24h,3);assert.equal(r.meaningful.last_24h,1);assert.equal(r.trend[0].updates,2);assert.equal(r.trend[0].delta_minutes,-30);assert.equal(r.scope,'local_schedule_only');assert.equal(r.comparison,null);
 });

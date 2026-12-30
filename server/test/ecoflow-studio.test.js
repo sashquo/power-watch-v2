@@ -297,7 +297,7 @@ test('Automatic grid source keeps Pixel history, stores real transitions once, d
   // simultaneous BEGINs on the very same synchronous database handle.
   const write=env.DB.batch.bind(env.DB);
   let transaction=Promise.resolve();
-  env.DB.batch=statements=>transaction=transaction.then(()=>write(statements));
+  env.DB.batch=statements=>transaction=transaction.catch(()=>{}).then(()=>write(statements));
   await Promise.all([syncGrid(env),syncGrid(env)]);
   assert.equal(env.DB.events.size,2);
   assert.equal(env.DB.notices.size,1);
@@ -316,4 +316,33 @@ test('Automatic grid source keeps Pixel history, stores real transitions once, d
   assert.equal(env.DB.events.size,3);
   assert.equal(env.DB.db.prepare('SELECT count(*) n FROM device_state').get().n,2);
   assert.deepEqual([...env.DB.events.values()].map(e=>e.kind),['startup','transition','startup']);
+});
+
+test('Conflicting relay samples invalidate an already queued restoration without rewriting the raw event',async()=>{
+  const {deliveryAllowed}=await import('../src/notification-policy.js');
+  const {env,token,send}=await setup();
+  env.ECOFLOW_GRID_PRIMARY='true';
+  const t=Date.now()-65000;
+  const status=async()=>(await (await invoke(main,env,token,'/v1/status')).json()).devices[0];
+  async function observe(time,ac_present){
+    await send([report(time,{battery_soc_pct:91},{ac_present})]);
+    await syncGrid(env);
+  }
+  await observe(t-60000,false);
+  await observe(t,true);
+  const p=[...env.DB.notices.values()][0],event=[...env.DB.events.values()].at(-1);
+  assert.equal((await status()).current_state_since,iso(t));
+  assert.equal(await deliveryAllowed(env,p,event),true);
+  await observe(t,false);
+  const snapshot=await (await invoke(main,env,token)).json();
+  assert.equal(snapshot.items.at(-1).battery_direction,null);
+  assert.equal(snapshot.items.at(-1).ac_present,null);
+  assert.equal((await status()).effective_state,'UNKNOWN');
+  assert.equal(await deliveryAllowed(env,p,event),false);
+  await observe(t+60000,true);
+  assert.equal((await status()).current_state_since,null);
+  assert.equal((await status()).effective_state,'POWER_ON');
+  assert.equal([...env.DB.events.values()].at(-1).kind,'startup');
+  assert.equal(env.DB.notices.size,1);
+  assert.equal(env.DB.events.size,3);
 });

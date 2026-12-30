@@ -7,12 +7,26 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-val Kyiv: ZoneId = ZoneId.of("Europe/Kyiv")
+internal fun kyivZone(resolve: (String) -> ZoneId = { ZoneId.of(it) }): ZoneId {
+    for (id in listOf("Europe/Kyiv", "Europe/Kiev")) {
+        try { return resolve(id) } catch (_: java.time.zone.ZoneRulesException) { /* older Android tzdb */ }
+    }
+    return java.time.ZoneOffset.UTC
+}
+val Kyiv: ZoneId = kyivZone()
+private val shortClock = DateTimeFormatter.ofPattern("HH:mm")
+private val datedClock = DateTimeFormatter.ofPattern("dd.MM HH:mm")
 fun today(): String = LocalDate.now(Kyiv).toString()
-fun JSONObject.nullableNumber(key: String): Double? = if (isNull(key) || !has(key)) null else getDouble(key)
+fun JSONObject.nullableNumber(key: String): Double? = (opt(key) as? Number)?.toDouble()?.takeIf { it.isFinite() }
 fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 fun localTime(iso: String, date: Boolean = false): String = try {
-    DateTimeFormatter.ofPattern(if (date) "dd.MM HH:mm" else "HH:mm").withZone(Kyiv).format(Instant.parse(iso))
+    val local = Instant.parse(iso).atZone(Kyiv)
+    val suffix = when {
+        Kyiv == java.time.ZoneOffset.UTC -> " UTC"
+        Kyiv.rules.getValidOffsets(local.toLocalDateTime()).size > 1 -> " UTC" + local.offset.id.removeSuffix(":00")
+        else -> ""
+    }
+    (if (date) datedClock else shortClock).format(local) + suffix
 } catch (_: Exception) { "—" }
 fun dayLabel(date: String,reference: String=today()): String = runCatching {
     val d=LocalDate.parse(date);val r=LocalDate.parse(reference)
@@ -43,8 +57,9 @@ internal fun primaryGridDevice(status: JSONObject?): JSONObject? {
 internal fun gridReadingTtlSeconds(device: JSONObject): Long {
     val limit = if (device.opt("device_id") == "ecoflow-usb") 150L else 900L
     if (!device.has("fresh_for_s")) return limit
-    val seconds = (device.opt("fresh_for_s") as? Number)?.toLong() ?: return 0L
-    return seconds.coerceIn(0L, limit)
+    val seconds = (device.opt("fresh_for_s") as? Number)?.toDouble() ?: return 0L
+    if (!seconds.isFinite() || seconds % 1 != 0.0) return 0L
+    return seconds.toLong().coerceIn(0L, limit)
 }
 
 fun effectiveState(device: JSONObject?, now: Long = System.currentTimeMillis()): String {
@@ -52,14 +67,16 @@ fun effectiveState(device: JSONObject?, now: Long = System.currentTimeMillis()):
     val ttl = gridReadingTtlSeconds(device)
     val observed = runCatching { Instant.parse(device.getString("last_observed_at")).toEpochMilli() }.getOrNull()
         ?: return "UNKNOWN"
-    return if (ttl > 0 && now - observed in 0..ttl * 1000L) device.optString("effective_state", "UNKNOWN") else "UNKNOWN"
+    val state = device.optString("effective_state")
+    if (device.has("last_known_state") && device.optString("last_known_state") != state) return "UNKNOWN"
+    return if (ttl > 0 && now - observed in 0..ttl * 1000L && state in listOf("POWER_ON", "POWER_OFF")) state else "UNKNOWN"
 }
 fun displayTimeline(data: JSONObject?, now: Long=System.currentTimeMillis()): JSONObject? {
     if(data==null)return null
     val state=data.optString("schedule_state")
     val date=data.optString("date_local")
     val fetched=data.optString("schedule_checked_at",data.optString("schedule_fetched_at"))
-    val stale=date>=today()&&state !in listOf("UNAVAILABLE","STALE")&&fetched.isNotBlank()&&fetched!="null"&&runCatching { now-Instant.parse(fetched).toEpochMilli()>=30*60_000 }.getOrDefault(true)
+    val stale=date>=Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate().toString()&&state !in listOf("UNAVAILABLE","STALE")&&fetched.isNotBlank()&&fetched!="null"&&runCatching { now-Instant.parse(fetched).toEpochMilli() !in 0 until 30*60_000L }.getOrDefault(true)
     return if(stale)JSONObject(data.toString()).put("schedule_state","STALE").put("schedule_verified",false).put("plan_basis","saved") else data
 }
 data class ViewerState(
@@ -77,6 +94,38 @@ data class ViewerState(
     val addressItems: List<JSONObject> = emptyList(), val addressKind: String = "",
     val changes: List<JSONObject> = emptyList(),val changesFrom: String = LocalDate.parse(today()).minusDays(6).toString(),val changesTo: String = today(),
     val changesCursor: String? = null,val changesLoading: Boolean = false,val changesError: String? = null,val historyIndexPending: Boolean = false,
-    val changeDetail: JSONObject? = null,val stability: JSONObject? = null,val stabilityError: String? = null,
+    val changeDetail: JSONObject? = null,val missingChangeId: String? = null,val stability: JSONObject? = null,val stabilityError: String? = null,
     val energy: JSONObject? = null,val energyLoading: Boolean = false,val energyError: String? = null,val scheduleThreshold: Int = 10
 )
+
+internal fun scheduleAdvanced(schedule: JSONObject, status: JSONObject?): Boolean {
+    val next = timestamp(schedule.optString("fetched_at")) ?: return false
+    val previous = timestamp(status?.optJSONObject("schedule")?.optString("last_fetched_at"))
+    return schedule.optString("state") == "FRESH" && (previous == null || next > previous)
+}
+
+/** Keep superseded hours as history. A status response may have revoked their validity. */
+internal fun suppressConflictingPlan(schedule: JSONObject?, status: JSONObject?, now: Long = System.currentTimeMillis()): JSONObject? {
+    if (schedule == null || schedule.optString("state") != "FRESH") return schedule
+    val meta = status?.optJSONObject("schedule") ?: return schedule
+    val checked = timestamp(schedule.optString("fetched_at"))
+    val date = Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate().toString()
+    val day = schedule.optJSONArray("days")?.objects()?.singleOrNull { it.optString("date_local") == date }
+    val expected = when (day?.optString("status")) {
+        "NoOutages" -> "NoOutages"
+        "ScheduleApplies" -> "ACTIVE"
+        "WaitingForSchedule" -> "TENTATIVE"
+        "EmergencyShutdowns" -> "SUSPENDED"
+        else -> null
+    }
+    val matches = (expected == null || meta.opt("state") == expected) && checked != null && checked == timestamp(meta.optString("last_fetched_at")) &&
+        meta.opt("fresh") == true && meta.optString("state") !in listOf("STALE", "UNAVAILABLE") &&
+        meta.opt("group") == schedule.opt("group")
+    return if (matches) schedule else JSONObject(schedule.toString()).put("state", "STALE")
+}
+
+fun intervalClock(at: String,date: String): String = runCatching {
+    val time=Instant.parse(at);val next=LocalDate.parse(date).plusDays(1).atStartOfDay(Kyiv).toInstant()
+    val actual=time.atZone(Kyiv).toLocalDate();val day=LocalDate.parse(date)
+    if(time==next)"24:00" else if(actual==day.plusDays(1))"завтра ${localTime(at)}" else if(actual>day)actual.format(java.time.format.DateTimeFormatter.ofPattern("dd.MM"))+" "+localTime(at) else if(actual<day)"вчора ${localTime(at)}" else localTime(at)
+}.getOrDefault("—")

@@ -50,17 +50,10 @@ fun periodTrend(current: JSONObject?,previous: JSONObject?,reference: String=tod
     return PeriodTrend(a.map {it.getDouble("actual_outage_minutes")}.average(),b.map {it.getDouble("actual_outage_minutes")}.average(),a.size,b.size)
 }
 fun shortDuration(value: Double?): String=value?.toInt()?.let {if(it>=60)"${it/60}:${(it%60).toString().padStart(2,'0')}" else "${it}хв"}?:"—"
-fun conciseChange(change: JSONObject): String {
-    val day=change.optJSONArray("days")?.objects()?.firstOrNull()?:return "Оновили графік"
-    val c=day.optJSONArray("changes")?.objects()?.firstOrNull()?:return "Оновили графік"
-    val after=c.optJSONArray("after")?.objects().orEmpty();val before=c.optJSONArray("before")?.objects().orEmpty()
-    fun window(w: JSONObject)="${intervalClock(w.optString("start_utc"),day.optString("date_local"))}–${intervalClock(w.optString("end_utc"),day.optString("date_local"))}"
-    return when(c.optString("type")) {
-        "added"->after.firstOrNull()?.let {"Додали ${window(it)}"}?:"Додали відключення"
-        "removed"->before.firstOrNull()?.let {"Скасували ${window(it)}"}?:"Скасували відключення"
-        "published"->"Перший підтверджений план"
-        "shift"->after.firstOrNull()?.let {"Нові години ${window(it)}"}?:"Перенесли час"
-        "status"->"Змінився режим графіка"
-        else->"Перебудували години відключень"
-    }
+
+fun planIsFresh(schedule: JSONObject?, now: Long): Boolean {
+    if (schedule?.optString("state") != "FRESH") return false
+    if (!schedule.isNull("source_error") && schedule.optString("source_error").isNotBlank()) return false
+    val fetched = timestamp(schedule.optString("fetched_at")) ?: return false
+    return now - fetched in 0 until 30 * 60_000L
 }

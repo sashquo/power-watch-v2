@@ -85,12 +85,15 @@ class EcoFlowMonitorService : Service() {
         val prefs = Settings.prefs(this)
         val address = prefs.getString(ADDRESS, null) ?: return
         if (prefs.getBoolean(ENABLED,false)) flush()
+        val selection = EcoFlowRelay.selectionRevision(this)
+        val source = EcoFlowRelay.activeSource(this)
         readingAddress = address
         busy = true
         prefs.edit().putString(STATUS, "Читаємо EcoFlow…").apply()
         ble.readBattery(address) { result ->
             busy = false
-            if (closing || address != prefs.getString(ADDRESS, null)) return@readBattery
+            if (closing || address != prefs.getString(ADDRESS, null) ||
+                selection != EcoFlowRelay.selectionRevision(this)) return@readBattery
             when (result) {
                 is EcoFlowBle.BatteryResult.Level -> {
                     prefs.edit().putInt(PERCENT, result.percent)
@@ -98,10 +101,10 @@ class EcoFlowMonitorService : Service() {
                         .putString(STATUS, CHARGE_READ).apply()
                     disk.execute {
                         val message = runCatching {
-                            relay.enqueueAndFlush(result.percent, result.observedAt.toEpochMilli())
+                            relay.enqueueAndFlush(source, result.percent, result.observedAt.toEpochMilli())
                         }.getOrDefault("Не вдалося зберегти або надіслати замір")
                         handler.post {
-                            if (!closing) {
+                            if (!closing && selection == EcoFlowRelay.selectionRevision(this)) {
                                 prefs.edit().putString(DELIVERY, message).apply()
                                 if (!prefs.getBoolean(ENABLED, false) && !busy) stopSelfResult(latestStartId)
                             }
@@ -125,12 +128,15 @@ class EcoFlowMonitorService : Service() {
 
     private fun flush() {
         if (relayFlushPending) return
+        val selection = EcoFlowRelay.selectionRevision(this)
         relayFlushPending = true
         disk.execute {
             val status = runCatching { relay.flush() }.getOrNull()
             handler.post {
                 relayFlushPending = false
-                if (!closing && status != null) Settings.prefs(this).edit().putString(DELIVERY, status).apply()
+                if (!closing && status != null && selection == EcoFlowRelay.selectionRevision(this)) {
+                    Settings.prefs(this).edit().putString(DELIVERY, status).apply()
+                }
             }
         }
     }
@@ -146,6 +152,7 @@ class EcoFlowMonitorService : Service() {
     }
 
     companion object {
+        const val SELECTION = "ecoflow_ble_selection"
         const val ENABLED = "ecoflow_ble_enabled"
         const val ADDRESS = "ecoflow_ble_address"
         const val LABEL = "ecoflow_ble_label"
@@ -161,14 +168,18 @@ class EcoFlowMonitorService : Service() {
         fun start(context: Context, once: Boolean = false): Boolean = runCatching {
             val intent = Intent(context, EcoFlowMonitorService::class.java)
             if (once) intent.action = READ_ONCE
-            context.startForegroundService(intent)
+            checkNotNull(context.startForegroundService(intent))
+        }.onFailure {
+            Settings.prefs(context).edit().putString(STATUS,
+                "Android не дозволив запустити читання · ${timeLabel(Instant.now().toString())}")
+                .putLong("ecoflow_start_failed_at", System.currentTimeMillis()).apply()
         }.isSuccess
 
         fun stop(context: Context) {
+            EcoFlowUploadJob.pause(context)
             context.stopService(Intent(context, EcoFlowMonitorService::class.java))
         }
 
-        fun timeLabel(observed: Long): String? = if (observed > 0) Instant.ofEpochMilli(observed).toString() else null
     }
 }
 

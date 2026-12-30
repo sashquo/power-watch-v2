@@ -57,7 +57,9 @@ test('Scoped A-B-A revisions retained; unchanged refresh creates no new revision
 });
 test('Provider failure marks saved custom plan stale immediately',async()=>{
   const e=env();await viewer(e,'3.1');await refreshProvider(e,{'37.1':plan(),'3.1':plan(120)});
-  await assert.rejects(()=>refreshProvider(e,{'37.1':plan(),'3.1':{bad:true}}));
+  await refreshProvider(e,{'37.1':plan(180),'3.1':{bad:true}});
+  assert.equal((await groupSchedule(e,'37.1')).slots[0].start_minute,180);
+  assert.equal((await groupSchedule(e,'3.1')).slots[0].start_minute,120);
   assert.equal((await groupSchedule(e,'3.1')).state,'STALE');
 });
 test('A retired optional group cannot block the current primary schedule',async()=>{
@@ -96,7 +98,8 @@ test('Changing the default never compares the new home group against another gro
   const inherited=await viewer(e),explicit=await viewer(e,'1.1');
   const first='2026-01-08',second='2026-01-09';
   let date=first;
-  const published=start=>({today:{date,status:'ScheduleApplies',slots:[{start,end:start+60,type:'Definite'}]},
+  const published=start=>({today:{date,status:'ScheduleApplies',slots:[
+    {start:0,end:start,type:'NotPlanned'},{start,end:start+60,type:'Definite'},{start:start+60,end:1440,type:'NotPlanned'}]},
     tomorrow:{date:nextDate(date),status:'WaitingForSchedule',slots:[]},updatedOn:new Date().toISOString()});
   const read=async(path,token=inherited.token)=>(await req(e,path,token)).json();
   const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json({'1.1':published(120),'2.1':published(240)}));
@@ -120,7 +123,7 @@ test('Changing the default never compares the new home group against another gro
   assert.equal(revisions.length,1);
   assert.equal(revisions[0].days[0].date_local,second);
 });
-test('Scoped analytics finds an older day past 100 newer revisions with five database queries',async()=>{
+test('Scoped analytics finds an older day past 100 newer revisions within four database queries',async()=>{
   const e=env(),v=await viewer(e,'3.1');
   const old='2026-01-08',latest='2026-01-09';
   const insert=e.DB.prepare('INSERT INTO group_revisions(id,group_id,content_hash,fetched_at,source,days_json,slots_json) VALUES(?,?,?,?,?,?,?)');
@@ -136,7 +139,7 @@ test('Scoped analytics finds an older day past 100 newer revisions with five dat
   const {days}=await response.json();
   assert.equal(days[0].planned_outage_minutes,60);
   assert.equal(days[0].revision,'revision-0');
-  assert.equal(e.DB.queries,5);
+  assert.ok(e.DB.queries<=4);
 });
 
 test('A new Viewer receives same-group emergency references for today and tomorrow beyond 100 later revisions',async t=>{

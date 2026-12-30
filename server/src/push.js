@@ -2,7 +2,6 @@ import {smartChange} from './smart-message.js';
 import {cancelRestoredReminders} from './restoration.js';
 import { DEFAULT_PREFERENCES } from './security.js';
 import {pushMessage} from './push-message.js';
-import {changeText} from './change-math.js';
 import {deliveryAllowed,cancelInvalidPlanned} from './notification-policy.js';
 import {actualContext} from './actual-context.js';
 import {selectedGroup} from './locations.js';
@@ -38,7 +37,11 @@ export async function flushPush(env) {
   const pending=(await env.DB.prepare(`SELECT p.*,n.text,n.category,n.created_at AS notice_created_at,n.revision AS schedule_revision,n.expires_at,n.canceled_at,n.context_json,v.push_token,v.preferences,v.schedule_group
     FROM push_delivery p JOIN notification_log n USING(notification_key) JOIN viewer_sessions v USING(session_hash)
     WHERE p.sent_at IS NULL AND p.next_attempt_at<=? AND (p.lease_until IS NULL OR p.lease_until<?)
-    AND v.revoked_at IS NULL AND v.expires_at>? ORDER BY CASE n.category WHEN 'power' THEN 0 WHEN 'schedule' THEN CASE WHEN json_extract(n.context_json,'$.urgent')=1 THEN 1 ELSE 3 END WHEN 'planned_start' THEN 2 WHEN 'planned_end' THEN 2 ELSE 4 END,p.next_attempt_at LIMIT 30`).bind(now,now,now).all()).results;
+    AND (n.category='power' OR NOT EXISTS (
+      SELECT 1 FROM push_delivery other JOIN notification_log high USING(notification_key)
+      WHERE other.session_hash=p.session_hash AND other.sent_at IS NULL AND high.category='power'
+        AND high.canceled_at IS NULL AND other.lease_until>=?))
+    AND v.revoked_at IS NULL AND v.expires_at>? ORDER BY CASE n.category WHEN 'power' THEN 0 WHEN 'schedule' THEN CASE WHEN json_extract(n.context_json,'$.urgent')=1 THEN 1 ELSE 3 END WHEN 'planned_start' THEN 2 WHEN 'planned_end' THEN 2 ELSE 4 END,p.next_attempt_at LIMIT 30`).bind(now,now,now,now).all()).results;
   const deferred = new Set();
   for(const p of pending) {
     if (deferred.has(p.session_hash) && p.category!=='power') continue;
@@ -62,8 +65,12 @@ export async function flushPush(env) {
     const claimTime=Date.now(),claimAt=new Date(claimTime).toISOString();
     const lease=new Date(claimTime+60000).toISOString();
     const claim=await env.DB.prepare(`UPDATE push_delivery SET lease_until=?,attempts=attempts+1 WHERE notification_key=? AND session_hash=?
-      AND sent_at IS NULL AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<?) RETURNING attempts`)
-      .bind(lease,p.notification_key,p.session_hash,claimAt,claimAt).first();
+      AND sent_at IS NULL AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<?)
+      AND (?='power' OR NOT EXISTS (
+        SELECT 1 FROM push_delivery other JOIN notification_log high USING(notification_key)
+        WHERE other.session_hash=push_delivery.session_hash AND other.sent_at IS NULL AND high.category='power'
+          AND high.canceled_at IS NULL AND other.lease_until>=?)) RETURNING attempts`)
+      .bind(lease,p.notification_key,p.session_hash,claimAt,claimAt,p.category,claimAt).first();
     if(!claim){
       // A concurrent dispatcher won this power alert. Leave lower-priority
       // pushes for that dispatcher instead of overtaking it during OAuth.

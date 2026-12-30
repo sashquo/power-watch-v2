@@ -1,4 +1,6 @@
-# Viewer / Worker 0.4.0
+# Архів · Viewer / Worker 0.4.0
+
+> Документ описує попередню версію. Чинні умови й час сповіщень наведені в [плані приймання](TEST_PLAN.md), порядок оновлення — в [інструкції](RUNBOOK_V2.md).
 
 User request: navy dark UI, one offline state with last successful sync; four separate day metrics (measured on/off, overlap with plan, off outside plan); exact synchronized plan/fact intervals; graphical upcoming window; working background notifications and cached local reminders. Existing source adapters, Sensor app/API, private history and pairing remain intact.
 

@@ -75,10 +75,8 @@ val PowerOff: Color @Composable get() = MaterialTheme.colorScheme.secondary
 val NoData: Color @Composable get() = MaterialTheme.colorScheme.outline
 val Amber: Color @Composable get() = PowerOff
 val Muted: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
-val Quiet: Color @Composable get() = Muted
 val Ink: Color @Composable get() = MaterialTheme.colorScheme.background
 val SurfaceColor: Color @Composable get() = MaterialTheme.colorScheme.surface
-val Hairline: Color @Composable get() = MaterialTheme.colorScheme.outlineVariant
 val ChartSurface: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
 
 @Composable

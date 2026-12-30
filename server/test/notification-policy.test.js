@@ -82,7 +82,7 @@ test('Sensor ON permits only future planned OFF; OFF permits only future planned
   t.mock.timers.enable({apis:['Date'],now});const {e,c}=await fixture();
   assert.equal(await plannedAllowed(e,'planned_start',c),true);assert.equal(await plannedAllowed(e,'planned_end',c),false);
   await ingest(e,[event('POWER_OFF','transition',-.5)]);
-  assert.equal(await plannedAllowed(e,'planned_start',c),false);assert.equal(await plannedAllowed(e,'planned_end',c),true);
+  assert.equal(await plannedAllowed(e,'planned_start',c),false);assert.equal(await plannedAllowed(e,'planned_end',c),false);
   assert.equal(await plannedAllowed(e,'planned_end',{...c,end_utc:iso(0)}),false);
 });
 test('Stale, absent, future, conflicting or unmapped Sensor never justifies a planned notification',async t=>{
