@@ -131,7 +131,7 @@ test('DTEK outage recovers a complete same-day YASNO plan and then returns to DT
   assert.equal(calls,1);assert.equal(e.DB.events.size,0);
 });
 
-test('Fallback rejects emergency, incomplete, old and unverified plans without overwriting the saved DTEK plan',async t=>{
+test('Conflicting fallback notices, incomplete, old and unverified plans never overwrite a same-day DTEK plan',async t=>{
   t.mock.timers.enable({apis:['Date'],now});
   const e=env(fixture());await handler.scheduled({},e);
   const before=await e.DB.prepare('SELECT * FROM schedule_meta').first();
@@ -153,11 +153,161 @@ test('Fallback rejects emergency, incomplete, old and unverified plans without o
     await handler.scheduled({},e);
     const saved=await(await read(e,'/v1/schedule')).json();
     assert.equal(saved.state,'STALE');assert.equal(saved.days[0].source,'DTEK');
+    assert.equal(saved.slots.length,2);
+    assert.equal(saved.reference_days.length,p['1.1']?.today.status==='EmergencyShutdowns'?1:0);
+    if(p['1.1']?.today.status==='EmergencyShutdowns')assert.equal(saved.source_error,'yasno_emergency');
+    if(p['1.1']?.today.status==='WaitingForSchedule')assert.equal(saved.source_error,'yasno_waiting');
     assert.equal((await e.DB.prepare('SELECT revision FROM schedule_meta').first()).revision,before.revision);
   }
   e.YASNO_MAPPING_VERIFIED='false';
   t.mock.method(globalThis,'fetch',()=>{throw new Error('Unverified fallback requested');});
   await assert.rejects(()=>providerPayload(e));
+});
+
+function fallbackNotice(status='EmergencyShutdowns') {
+  return {'1.1':{
+    today:{date:'2026-10-14T00:00:00+03:00',status,slots:[]},
+    tomorrow:{date:'2026-10-15T00:00:00+03:00',status,slots:[]},
+    updatedOn:'2026-10-12T06:46:23+00:00'
+  }};
+}
+
+test('Ongoing YASNO emergency replaces a placeholder after rollover, not the individual plan archive; DTEK recovers',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:now-86400000});
+  const e=env(fixture({date:'2026-10-13',updated:'13.10.2026 11:00'}));
+  await handler.scheduled({},e);
+  const yesterday=await e.DB.prepare('SELECT * FROM schedule_revisions').first();
+  assert.equal(JSON.parse(yesterday.days_json)[1].status,'WaitingForSchedule');
+  e.SCHEDULE_BROWSER=browser('<html>no schedule here</html>');
+  t.mock.method(globalThis,'fetch',async()=>Response.json(fallbackNotice(),{headers:{date:new Date().toUTCString()}}));
+  t.mock.timers.setTime(now);
+  await handler.scheduled({},e);
+  const notice=await(await read(e,'/v1/schedule')).json();
+  assert.equal(notice.state,'FRESH');
+  assert.equal(notice.source_updated_at,'2026-10-12T06:46:23.000Z');
+  assert.deepEqual(notice.days.map(d=>[d.date_local,d.status,d.source]),[
+    ['2026-10-14','EmergencyShutdowns','YASNO'],['2026-10-15','EmergencyShutdowns','YASNO']
+  ]);
+  assert.deepEqual(notice.slots,[]);
+  assert.deepEqual(notice.reference_days,[]);
+  assert.equal(notice.group,e.YASNO_GROUP);
+  assert.equal((await(await read(e,'/v1/status')).json()).schedule.state,'SUSPENDED');
+  assert.equal((await loadTimeline(e,'2026-10-14','',now)).planned_outage_minutes,null);
+  assert.equal((await loadTimeline(e,'2026-10-13','',now)).planned_outage_minutes,150);
+  assert.deepEqual(await e.DB.prepare('SELECT * FROM schedule_revisions WHERE id=?').bind(yesterday.id).first(),yesterday);
+  assert.equal((await e.DB.prepare("SELECT count(*) AS n FROM notification_log WHERE category IN ('planned_start','planned_end','power') AND canceled_at IS NULL").first()).n,0);
+  t.mock.timers.setTime(now+21*60000);
+  await handler.scheduled({},e);
+  assert.equal((await e.DB.prepare('SELECT COUNT(*) AS n FROM schedule_revisions').first()).n,2);
+  e.SCHEDULE_BROWSER=browser(fixture());
+  t.mock.timers.setTime(now+42*60000);
+  await handler.scheduled({},e);
+  const restored=await(await read(e,'/v1/schedule')).json();
+  assert.equal(restored.state,'FRESH');
+  assert.equal(restored.days[0].source,'DTEK');
+  assert.equal(restored.slots.length,2);
+  assert.deepEqual(restored.reference_days,[]);
+  assert.equal(e.DB.events.size,0);
+});
+
+test('Only the latest exact DTEK day survives as an advisory reference during suspension, isolated from active APIs',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const e=env(fixture());
+  const first=await(await read(e,'/v1/schedule')).json();
+  assert.deepEqual(first.reference_days,[]);
+  e.SCHEDULE_BROWSER=browser(fixture({hours:{'8':'no'}}));
+  t.mock.timers.setTime(now+21*60000);
+  const changed=await(await read(e,'/v1/schedule')).json();
+  assert.notDeepEqual(first.slots,changed.slots);
+  e.SCHEDULE_BROWSER=browser(fixture({published:false}));
+  t.mock.timers.setTime(now+42*60000);
+  await handler.scheduled({},e);
+  const saved=await(await read(e,'/v1/schedule')).json();
+  assert.equal(saved.group,e.YASNO_GROUP);
+  assert.deepEqual(saved.slots,[]);
+  assert.deepEqual(saved.days.map(day=>day.status),['EmergencyShutdowns','EmergencyShutdowns']);
+  assert.deepEqual(saved.reference_days,[{
+    date_local:'2026-10-14',status:'ScheduleApplies',source:'DTEK',fetched_at:changed.fetched_at,slots:changed.slots
+  }]);
+  const status=await(await read(e,'/v1/status')).json();
+  assert.equal(status.schedule.state,'SUSPENDED');
+  assert.equal(status.schedule.reference_days,undefined);
+  const timeline=await(await read(e,'/v1/timeline?date=2026-10-14')).json();
+  assert.deepEqual(timeline.planned,[]);
+  assert.equal(timeline.planned_outage_minutes,null);
+  assert.equal((await e.DB.prepare('SELECT count(*) AS n FROM schedule_slots').first()).n,0);
+  assert.equal((await e.DB.prepare("SELECT count(*) AS n FROM notification_log WHERE category IN ('planned_start','planned_end') AND canceled_at IS NULL").first()).n,0);
+  t.mock.timers.setTime(now+63*60000);
+  e.SCHEDULE_BROWSER=browser(fixture());
+  assert.deepEqual((await(await read(e,'/v1/schedule')).json()).reference_days,[]);
+});
+
+test('Emergency projection reads original slots from a group-bound legacy snapshot, never its neighbour',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const e=env(fixture());
+  const exact=await(await read(e,'/v1/schedule')).json();
+  await e.DB.prepare('DELETE FROM group_revisions').run();
+  e.SCHEDULE_BROWSER=browser(fixture({published:false}));
+  t.mock.timers.setTime(now+21*60000);
+  const suspended=await(await read(e,'/v1/schedule')).json();
+  assert.deepEqual(suspended.reference_days[0].slots,exact.slots);
+  await e.DB.prepare("UPDATE schedule_revisions SET slots_json=replace(slots_json,'1.1:','2.1:')").run();
+  assert.deepEqual((await(await read(e,'/v1/schedule')).json()).reference_days,[]);
+});
+
+test('A valid unpublished today can coexist with an exact tomorrow; unrelated invalid groups never supply times',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const e=env(''),notice=fallbackNotice('WaitingForSchedule');
+  notice['1.1'].updatedOn=new Date(now).toISOString();
+  notice['1.1'].tomorrow={...fallbackPlan()['1.1'].today,date:'2026-10-15T00:00:00+03:00'};
+  notice['2.1']=structuredClone(notice['1.1']);
+  notice['2.1'].tomorrow.slots.pop();
+  t.mock.method(globalThis,'fetch',async()=>Response.json(notice));
+  await handler.scheduled({},e);
+  const current=await(await read(e,'/v1/schedule')).json();
+  assert.equal(current.days[0].status,'WaitingForSchedule');
+  assert.deepEqual(current.slots.map(s=>[s.date_local,s.start_utc,s.end_utc]),[
+    ['2026-10-15','2026-10-15T02:30:00.000Z','2026-10-15T04:30:00.000Z']
+  ]);
+  assert.equal((await groupSchedule(e,'2.1')).state,'UNAVAILABLE');
+});
+
+test('Kyiv midnight rechecks the new date without waiting twenty minutes or bypassing the existing minimum lease',async t=>{
+  const midnight=Date.parse(kyivMinuteToUtc('2026-10-14',0));
+  t.mock.timers.enable({apis:['Date'],now:midnight-2*60000});
+  const e=env(fixture({date:'2026-10-13',updated:'13.10.2026 23:45'}));
+  await handler.scheduled({},e);
+  e.SCHEDULE_BROWSER=browser('');
+  const fallback=t.mock.method(globalThis,'fetch',async()=>Response.json(fallbackNotice()));
+  t.mock.timers.setTime(midnight+60000);
+  await read(e,'/v1/schedule');
+  assert.equal(fallback.mock.callCount(),0);
+  t.mock.timers.setTime(midnight+4*60000);
+  await handler.scheduled({},e);
+  const s=await(await read(e,'/v1/schedule')).json();
+  assert.equal(fallback.mock.callCount(),1);
+  assert.equal(s.days[0].date_local,'2026-10-14');
+  assert.equal(s.days[0].status,'EmergencyShutdowns');
+});
+
+test('Fallback rejects invented intervals, wrong Kyiv midnight, stale HTTP, bad metadata or stale exact tomorrow',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const e=env('');
+  let notice,headers;
+  t.mock.method(globalThis,'fetch',async()=>Response.json(notice,{headers}));
+  for(const mutate of [
+    item=>{item.today.slots=[{start:90,end:210,type:'Definite'}];},
+    item=>{item.tomorrow.date='2026-10-15T00:00:00+02:00';},
+    item=>{item.today.date='2026-10-14T04:00:00+03:00';},
+    item=>{item.updatedOn='2026-10-14T20:00:00Z';},
+    item=>{delete item.updatedOn;},
+    item=>{item.tomorrow={...fallbackPlan()['1.1'].today,date:'2026-10-15T00:00:00+03:00'};},
+    ()=>{headers.age='1800';},
+    ()=>{headers.date=new Date(now-31*60000).toUTCString();}
+  ]) {
+    notice=fallbackNotice();headers={};mutate(notice['1.1']);
+    await assert.rejects(()=>providerPayload(e),/provider_unavailable/);
+  }
 });
 test('A changed DTEK plan cancels old pending reminders and keeps both source revisions',async t=>{
   t.mock.timers.enable({apis:['Date'],now});const e=env(fixture());await handler.scheduled({},e);

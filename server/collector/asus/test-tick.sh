@@ -10,7 +10,7 @@ export CLOCK_OK=1
 # Stub the access, clock and lock checks. Real router permissions, locking and
 # NTP are prerequisites of the separate hardware test.
 sed -e 's|^home=.*|home=$d|' -e 's|^ram=.*|ram=$d/ram|' \
-    -e 's|^now=.*|now=$T|' -e 's|^flock .*|:|' -e 's|^if ! mkdir .*|if ! mkdir -p "$ram"; then|' \
+    -e 's|^now=.*|now=$T|' -e 's|^[ ]*flock .*|:|' -e 's|^if ! mkdir .*|if ! mkdir -p "$ram"; then|' \
     -e 's/$(nvram get ntp_ready)/$CLOCK_OK/g' tick.sh > "$d/tick"
 ! grep -q '/jffs/\|/tmp/power-watch-usb' "$d/tick" || exit 1
 cat > "$d/reader" <<'READER'
@@ -21,6 +21,19 @@ READER
 cat > "$d/upload" <<'UPLOAD'
 #!/bin/sh
 set -eu
+if [ "${1:-}" = live ]; then
+    test -f last-ack && test "$PW_MINUTE_START" = "$T" || exit 2
+    echo "$PW_MINUTE_START" > live-called
+    # Keep live running until the cron parent has exited. Bound the wait so
+    # the previous EXIT trap fails the test without leaving a child behind.
+    deadline=$(($(date -u +%s)+8))
+    while [ ! -f cron-returned ]; do
+        if [ "$(date -u +%s)" -ge "$deadline" ]; then touch live-blocked; exit 2; fi
+        if command -v sleep >/dev/null 2>&1; then sleep 1; fi
+    done
+    touch live-finished
+    exit 1
+fi
 cat > captured
 n=$(grep -c '"observed_at"' captured)
 case "$(cat ../case)" in
@@ -94,6 +107,24 @@ T=$((T+60))
 tick ok
 grep -q '"online":true' ram/captured
 test ! -e ram/misses
+test ! -e ram/live-called
+touch live.enabled
+T=$((T+60))
+fail_tick timeout
+test ! -e ram/live-called
+T=$((T+60))
+tick ok
+touch ram/cron-returned
+deadline=$(($(date -u +%s)+8))
+while [ ! -f ram/live-finished ]; do
+    test ! -e ram/live-blocked && test "$(date -u +%s)" -lt "$deadline" || exit 1
+    if command -v sleep >/dev/null 2>&1; then sleep 1; fi
+done
+test "$(cat ram/live-called)" = "$T"
+count 0
+sh tick read-live | grep -q 'battery_soc_pct'
+rm live.enabled
+if sh tick read-live; then exit 1; fi
 touch "ram/pending/$((T-86401)).json" "ram/pending/$((T+65)).json"
 tick ok
 count 0

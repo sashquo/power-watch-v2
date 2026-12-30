@@ -31,9 +31,28 @@ fun scheduleLabel(state: String): String = when(state) {
     "NoOutages" -> "Планових відключень немає"
     "STALE" -> "Збережений графік"; "HISTORICAL" -> "Архівний графік"; else -> "Графіка поки немає"
 }
+/** A declared primary is authoritative. An absent or ambiguous row must not promote a retired sensor. */
+internal fun primaryGridDevice(status: JSONObject?): JSONObject? {
+    val devices = status?.optJSONArray("devices") ?: return null
+    if (status.isNull("primary_device_id")) return if (devices.length() == 1) devices.optJSONObject(0) else null
+    val primary = (status.opt("primary_device_id") as? String)?.takeIf { it.isNotBlank() } ?: return null
+    return (0 until devices.length()).asSequence().mapNotNull { devices.optJSONObject(it) }
+        .singleOrNull { it.opt("device_id") == primary }
+}
+
+internal fun gridReadingTtlSeconds(device: JSONObject): Long {
+    val limit = if (device.opt("device_id") == "ecoflow-usb") 150L else 900L
+    if (!device.has("fresh_for_s")) return limit
+    val seconds = (device.opt("fresh_for_s") as? Number)?.toLong() ?: return 0L
+    return seconds.coerceIn(0L, limit)
+}
+
 fun effectiveState(device: JSONObject?, now: Long = System.currentTimeMillis()): String {
-    if(device == null) return "UNKNOWN"
-    return try { if(now-Instant.parse(device.getString("last_observed_at")).toEpochMilli() !in 0..15*60_000) "UNKNOWN" else device.optString("effective_state", "UNKNOWN") } catch (_: Exception) { "UNKNOWN" }
+    if (device == null) return "UNKNOWN"
+    val ttl = gridReadingTtlSeconds(device)
+    val observed = runCatching { Instant.parse(device.getString("last_observed_at")).toEpochMilli() }.getOrNull()
+        ?: return "UNKNOWN"
+    return if (ttl > 0 && now - observed in 0..ttl * 1000L) device.optString("effective_state", "UNKNOWN") else "UNKNOWN"
 }
 fun displayTimeline(data: JSONObject?, now: Long=System.currentTimeMillis()): JSONObject? {
     if(data==null)return null

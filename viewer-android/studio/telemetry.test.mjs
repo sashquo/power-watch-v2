@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chartGeometry, liveMode, minuteSeries} from './telemetry.mjs';
+import {chartGeometry, liveMode, minuteSeries, dayNotice, planLabel, readingTime} from './telemetry.mjs';
 
 const item={online:true,hid_ok:true,cdc_ok:true,battery_soc_pct:45,battery_direction:1,
   output_total_w:218,input_total_w:0,observed_at:'2026-12-29T17:18:00Z'};
@@ -45,4 +45,26 @@ test('0 W, missing values, over-range and full charge have finite coordinates',(
 test('Input is used only for the charging chart, including exact zero',()=>{
   assert.equal(minuteSeries([item],true)[0].watts,0);
   assert.equal(liveMode({fresh:true,current:{...item,battery_direction:2}}).mode,1);
+});
+
+test('Emergency bulletin, missing schedule and zero outages are distinct',()=>{
+  assert.equal(dayNotice({emergency:true,saved:true}),'Екстрені відключення');
+  assert.equal(dayNotice({waiting:true}),'Очікуємо на графік');
+  assert.equal(dayNotice({schedule:false}),'Очікуємо на графік');
+  assert.equal(dayNotice({schedule:false,syncError:true}),'Не вдалося оновити графік');
+  assert.equal(planLabel({status:'NoOutages'}),'Без відключень');
+  assert.equal(planLabel({status:'EmergencyShutdowns'}),'Екстрені відключення');
+  assert.equal(planLabel({status:'WaitingForSchedule'}),'Ще не опубліковано');
+  assert.equal(planLabel({status:'UNKNOWN'}),'Ще не опубліковано');
+});
+test('Reading time is the USB observation in Kyiv with seconds, not render time',()=>{
+  assert.equal(readingTime({...item,observed_at:'2026-12-30T22:15:34Z'}),'00:15:34');
+  assert.equal(readingTime(null),'');
+});
+test('Fast sample updates just the latest minute, including zero at idle',()=>{
+  const newest={...item,battery_soc_pct:100,battery_direction:0,output_total_w:0,observed_at:'2026-12-29T17:18:57Z'};
+  const live=liveMode({fresh:true,current:newest});
+  assert.equal(live.mode,3);
+  assert.equal(live.load,0);
+  assert.deepEqual(minuteSeries([item,newest],false).map(x=>x.watts),[0]);
 });

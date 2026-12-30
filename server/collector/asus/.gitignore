@@ -1,6 +1,7 @@
 /reader
 /reader-test
 /upload
+/live.enabled
 *.exe
 *.o
 relay.header

@@ -4,8 +4,9 @@ import { kyivDate } from './schedule.js';
 import {manualImport} from './import.js';
 import {metrics} from './analytics.js';
 import {boundedText} from './body.js';
-import {addressLookup,setLocation,selectedGroup,groupSchedule,defaultGroup} from './locations.js';
-import {currentSensorState} from './notification-policy.js';
+import {addressLookup,setLocation,selectedGroup,defaultGroup} from './locations.js';
+import {activeDevices,currentSensorState} from './notification-policy.js';
+import {gridPrimary, GRID_ID, GRID_TTL} from './grid.js';
 import {flushPush} from './push.js';
 import {readChanges,readScheduleArchive,stability} from './changes.js';
 import {refreshEnergy,energySnapshot} from './energy.js';
@@ -92,7 +93,6 @@ export async function readRoute(request,env,respond=json) {
   if(path==='/v1/energy'){await refreshEnergy(env);return respond(await energySnapshot(env));}
   if(path==='/v1/changes'||path.startsWith('/v1/changes/')){try{const result=await readChanges(env,url,path.startsWith('/v1/changes/')?path.slice('/v1/changes/'.length):null);return result?respond(result):respond({error:'not_found'},404);}catch(e){if(e.message.startsWith('invalid_'))return respond({error:e.message},422);throw e;}}
   if(path==='/v1/schedule/stability'){try{const v=await session(request,env),preferences={...DEFAULT_PREFERENCES,...JSON.parse(v?.preferences??'{}')};return respond(await stability(env,url,preferences.schedule_threshold_minutes));}catch(e){if(e.message.startsWith('invalid_'))return respond({error:e.message},422);throw e;}}
-  if(path==='/v1/schedule'&&env.SCHEDULE_CONTEXT)return respond(await groupSchedule(env,env.SCHEDULE_CONTEXT.group));
   if(path==='/v1/schedule/archive'){
     try {
       const archive=await readScheduleArchive(env,url);
@@ -118,7 +118,7 @@ export async function readRoute(request,env,respond=json) {
   if(!['/v1/timeline','/v1/analytics','/v1/summary'].includes(path))return null;
   let device=url.searchParams.get('device_id');
   if(device&&!/^[a-zA-Z0-9_-]{1,64}$/.test(device))return respond({error:'invalid_device'},422);
-  if(!device)device=(await env.DB.prepare('SELECT device_id FROM device_state ORDER BY device_id LIMIT 1').first())?.device_id??'';
+  if(!device)device=gridPrimary(env)?GRID_ID:((await activeDevices(env,1))[0]?.device_id??'');
   if(path==='/v1/analytics') {
     const from=url.searchParams.get('from'),to=url.searchParams.get('to');
     if(!validDate(from)||!validDate(to)||to<from||Date.parse(to)-Date.parse(from)>30*86400_000)return respond({error:'invalid_range',max_days:31},422);
@@ -138,9 +138,10 @@ export async function readRoute(request,env,respond=json) {
   if(!validDate(date))return respond({error:'invalid_date'},422);
   const timeline=await loadTimeline(env,date,device);
   if(path==='/v1/summary') {
-    const devices=(await env.DB.prepare('SELECT * FROM device_state ORDER BY device_id LIMIT 20').all()).results;
+    const devices=await activeDevices(env,20);
     timeline.schedule_fresh=timeline.schedule_verified;
-    timeline.devices=await Promise.all(devices.map(async d=>({device_id:d.device_id,effective_state:await currentSensorState(env,d)??'UNKNOWN',last_observed_at:d.last_observed_at})));
+    timeline.devices=await Promise.all(devices.map(async d=>({device_id:d.device_id,effective_state:await currentSensorState(env,d)??'UNKNOWN',last_observed_at:d.last_observed_at,
+      ...(gridPrimary(env)?{fresh_for_s:GRID_TTL}:{})})));
   }
   const serialized=JSON.stringify(timeline),etag=`"${await hash(serialized)}"`;
   if(matchesIfNoneMatch(request.headers.get('If-None-Match'),etag))return new Response(null,{status:304,headers:{ETag:etag,'Cache-Control':'private, max-age=0, must-revalidate'}});

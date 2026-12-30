@@ -214,3 +214,106 @@ test('Studio returns null rather than guessing invalid or physically implausible
     if (!['observed_at','online','hid_ok','cdc_ok'].includes(key)) assert.equal(value, null);
   }
 });
+
+test('Foreground live lease is scoped and expires, keeps one narrow sample outside minute history', async () => {
+  const {env,feed,pair,token} = await setup();
+  const path = PATH + '/live';
+  const poll = (auth=token) => invoke(main,env,auth,path);
+  const push = (sample, auth=feed.ECOFLOW_RELAY_TOKEN, source_id=feed.ECOFLOW_RELAY_SOURCE_ID) =>
+    invoke(relay,feed,auth,'/internal/ecoflow/live','POST',{source_id,sample});
+  assert.equal((await poll()).status,404);
+  env.ECOFLOW_LIVE_ENABLED=feed.ECOFLOW_LIVE_ENABLED='true';
+  assert.equal((await poll(await pair())).status,403);
+  assert.equal((await poll(feed.ECOFLOW_RELAY_TOKEN)).status,401);
+  assert.equal((await push(undefined,token)).status,401);
+  assert.equal((await push(undefined,undefined,'other')).status,400);
+  const now=Date.now();
+  const sample=report(now-800,{battery_soc_pct:99,output_total_w:0,input_total_w:0},{ac_present:true,status_hex:'secret'});
+  assert.deepEqual(await (await push(sample)).json(),{live_for_s:0});
+  assert.deepEqual((await (await poll()).json()).items,[]);
+  const grant=await (await push()).json();
+  assert.ok(grant.live_for_s>0 && grant.live_for_s<=20);
+  assert.equal((await push(report(now-6000,{}))).status,400);
+  assert.equal((await push(report(now+60000,{}))).status,400);
+  assert.equal((await push(sample)).status,200);
+  assert.equal((await push(report(now-1600,{battery_soc_pct:49}))).status,200);
+  const result=await (await poll()).json();
+  assert.equal(result.fresh,true);
+  assert.equal(result.items[0].ac_present,true);
+  assert.equal(result.items[0].output_total_w,0);
+  assert.equal(result.items[0].battery_soc_pct,99);
+  assert.equal(JSON.stringify(result).includes('secret'),false);
+  assert.deepEqual((await (await invoke(main,env,token)).json()).items,[]);
+  feed.DB.db.exec('UPDATE ecoflow_live SET requested_until=0,observed_at=NULL');
+  assert.equal((await (await push()).json()).live_for_s,0);
+  assert.equal((await (await poll()).json()).fresh,false);
+});
+
+test('AC timeline preserves unknown minutes, Kyiv midnight, loss of HID, and 0 watts', async () => {
+  const {acDay} = await import('../src/ecoflow-studio.js');
+  const db = new TestDB(), put=insert(db);
+  const midnight=Date.parse('2026-12-29T22:00:00Z');
+  for (const i of [-1,0,1,3,4,5,6]) put(midnight+i*60000,100,{patch:{
+    '/extra/usb/ac_present':i>=3, '/extra/usb/hid_ok':i!==4, '/metrics/input_total_w':0
+  }});
+  const day=await acDay(db,midnight+5*60000);
+  assert.equal(day.date_local,'2026-12-30');
+  assert.deepEqual(day.periods,[[0,2,false],[3,4,true],[5,6,true]]);
+  const {env,token,pair}=await setup();
+  assert.equal((await invoke(main,env,token,PATH+'/ac')).status,200);
+  assert.equal((await invoke(main,env,await pair(),PATH+'/ac')).status,403);
+});
+
+import {syncGrid} from '../src/grid-sync.js';
+import {gridReading,GRID_ID} from '../src/grid.js';
+
+test('ATS source prefers HID AC, falls back to active battery direction, never zero watts or SOC',()=>{
+  const base={online:true,hid_ok:true,input_total_w:0,battery_soc_pct:100};
+  for(const [ac_present,battery_direction,expected] of [
+    [true,0,true],[false,0,false],[true,1,true],[false,2,false],
+    [null,0,null],[null,1,false],[null,2,true],[null,null,null]
+  ])assert.equal(gridReading({...base,ac_present,battery_direction}),expected);
+  assert.equal(gridReading({...base,hid_ok:false,battery_direction:1}),null);
+  assert.equal(gridReading({...base,online:false,ac_present:true}),null);
+});
+
+test('Automatic grid source keeps Pixel history, stores real transitions once, disarms on HID loss and gap',async()=>{
+  const {env,token,send}=await setup();
+  env.DB.db.exec("INSERT INTO device_state VALUES ('old-phone','POWER_ON','2026-01-01','2026-01-01',1)");
+  const now=Date.now(), t=now-139000;
+  await send([report(t,{battery_soc_pct:100,input_total_w:0},{ac_present:true})]);
+  await syncGrid(env);
+  assert.equal(env.DB.events.size,0);
+  env.ECOFLOW_GRID_PRIMARY='true';
+  const status=async()=> (await invoke(main,env,token,'/v1/status')).json();
+  assert.equal((await invoke(main,env,env.DEVICE_TOKEN,'/v1/events','POST',{events:[]})).status,410);
+  await syncGrid(env);
+  assert.equal((await status()).primary_device_id,GRID_ID);
+  assert.equal((await status()).devices.length,1);
+  assert.equal((await status()).devices[0].effective_state,'POWER_ON');
+  assert.equal(env.DB.notices.size,0);
+  await send([report(t+60000,{battery_direction:1},{ac_present:false})]);
+  // D1 batches serialize. The in-memory SQLite adapter otherwise opens
+  // simultaneous BEGINs on the very same synchronous database handle.
+  const write=env.DB.batch.bind(env.DB);
+  let transaction=Promise.resolve();
+  env.DB.batch=statements=>transaction=transaction.then(()=>write(statements));
+  await Promise.all([syncGrid(env),syncGrid(env)]);
+  assert.equal(env.DB.events.size,2);
+  assert.equal(env.DB.notices.size,1);
+  assert.equal((await status()).devices[0].effective_state,'POWER_OFF');
+  assert.equal((await status()).devices[0].battery_percent,null);
+  await send([report(t+61000,{output_total_w:120},{hid_ok:false})]);
+  await syncGrid(env);
+  assert.equal((await status()).devices[0].effective_state,'UNKNOWN');
+  await send([report(t+69000,{battery_direction:2},{ac_present:true})]);
+  await syncGrid(env);
+  assert.equal((await status()).devices[0].last_confirmed_restoration_at,null);
+  assert.equal((await status()).devices[0].last_transition_at,null);
+  assert.equal(env.DB.notices.size,1);
+  await send([report(t+1000,{},{ac_present:false})]);
+  await syncGrid(env);
+  assert.equal(env.DB.events.size,3);
+  assert.equal(env.DB.db.prepare('SELECT count(*) n FROM device_state').get().n,2);
+  assert.deepEqual([...env.DB.events.values()].map(e=>e.kind),['startup','transition','startup']);
+});

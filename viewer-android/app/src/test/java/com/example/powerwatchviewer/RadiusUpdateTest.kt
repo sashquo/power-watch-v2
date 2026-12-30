@@ -72,6 +72,43 @@ class RadiusUpdateTest {
         }
     }
 
+    @Test fun primaryEcoFlowWinsOverPixelAndExpiresWhileQueued() {
+        val row = device("POWER_OFF", now.minusSeconds(150)).put("device_id", "ecoflow-usb")
+            .put("last_known_state", "POWER_OFF").put("fresh_for_s", 150)
+        val current = status().put("primary_device_id", "ecoflow-usb").apply { getJSONArray("devices").put(row) }
+        val update = requireNotNull(RadiusUpdate.encode(plan(), current, "default", now))
+        val reading = requireNotNull(update.reading)
+        assertEquals("POWER_OFF", reading.state)
+        assertTrue(reading.shouldSend(reading.state, reading.observed.minusSeconds(50), reading.since))
+        assertTrue(!reading.shouldSend(reading.state, reading.observed.minusSeconds(49), reading.since))
+        assertTrue("device_id" !in reading.fields())
+        assertEquals(update.schedule?.payload, update.current(now.plusMillis(1))?.payload)
+        assertNull(RadiusUpdate.encode(null, current, "default", now.plusMillis(1)))
+        current.getJSONArray("devices").put(row)
+        assertNull(RadiusReading.read(current, now))
+        assertNull(RadiusReading.read(status().put("primary_device_id", "ecoflow-usb"), now))
+    }
+
+    @Test fun viewerSwitchesCachedPixelToGridSourceWithoutErasingEventHistory() {
+        val events = listOf(JSONObject().put("device_id", "private"))
+        val old = ViewerState(deviceId = "private", timeline = JSONObject(), analytics = JSONObject(),
+            previousAnalytics = JSONObject(), stability = JSONObject(), events = events)
+        val current = status().put("primary_device_id", "ecoflow-usb")
+        val row = device().put("device_id", "ecoflow-usb")
+        val unavailable = old.withGridStatus(current)
+        assertEquals("", unavailable.deviceId)
+        current.getJSONArray("devices").put(row)
+        val next = old.withGridStatus(current)
+        assertEquals("ecoflow-usb", next.deviceId)
+        assertNull(next.timeline)
+        assertNull(next.analytics)
+        assertNull(next.previousAnalytics)
+        assertNull(next.stability)
+        assertEquals(events, next.events)
+        assertEquals("private", old.withGridStatus(current.apply { remove("primary_device_id") }).deviceId)
+        assertEquals("ecoflow-usb", old.withGridStatus(status(row)).deviceId)
+    }
+
     @Test fun queuedPartsExpireIndependentlyWithoutRefreshingTheirTimestamps() {
         val boundary = status(device(at = now.minusSeconds(900)))
         val update = requireNotNull(RadiusUpdate.encode(plan(), boundary, "3.1", now))

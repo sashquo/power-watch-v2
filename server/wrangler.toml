@@ -12,6 +12,8 @@ ECOFLOW_ENABLED = "false"
 # binding and an explicit session allowlist, documented in docs/V17_API.md.
 ECOFLOW_STUDIO_ENABLED = "false"
 ECOFLOW_AC_IS_GRID = "false"
+# Explicit opt-in only for the confirmed USB feed on an automatic transfer installation.
+ECOFLOW_GRID_PRIMARY = "false"
 # Verified privately against official DTEK and the YASNO address service, 2026-10-12.
 YASNO_REGION_ID = "25"
 YASNO_DSO_ID = "902"

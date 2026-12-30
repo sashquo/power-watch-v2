@@ -47,6 +47,32 @@ class ReminderPlanTest {
         p.getJSONArray("slots").getJSONObject(0).put("end_utc","2026-10-15T17:00:00Z")
         assertFalse(reminderAllowed(r,p,sensor(),emptyMap(),now))
     }
+    @Test fun ecoFlowExpiryAgreesAcrossViewerAndReminderDeliveryAndNeverFallsBackToPixel() {
+        val group = BuildConfig.DEFAULT_GROUP
+        val status = sensor("POWER_OFF").put("primary_device_id", "ecoflow-usb")
+        val eco = sensor(at = now-150000).getJSONArray("devices").getJSONObject(0)
+            .put("device_id", "ecoflow-usb")
+        val reminder = CachedReminder("TEST", now, now+3600000, now+4*3600000, "hour-start", group)
+        assertNull(freshSensor(status,group,now))
+        status.getJSONArray("devices").put(eco)
+        assertEquals("POWER_ON", effectiveState(eco,now))
+        assertTrue(reminderAllowed(reminder,plan(),status,emptyMap(),now))
+        assertEquals("UNKNOWN", effectiveState(eco,now+1))
+        assertNull(freshSensor(status,group,now+1))
+        assertFalse(reminderAllowed(reminder,plan(),status,emptyMap(),now+1))
+        eco.put("fresh_for_s", 900)
+        assertNull(freshSensor(status,group,now+1))
+        eco.put("fresh_for_s", 120)
+        assertNull(freshSensor(status,group,now))
+        eco.put("fresh_for_s", 150).put("effective_state","UNKNOWN")
+        assertNull(freshSensor(status,group,now))
+    }
+    @Test fun savedHoursUnderEmergencyCannotTriggerAnAlert() {
+        for (reason in listOf("yasno_emergency","yasno_waiting")) {
+            val saved = plan().put("state","STALE").put("source_error",reason)
+            assertTrue(cachedReminders(saved,sensor(at=now-60000),emptyMap(),now-60000).isEmpty())
+        }
+    }
     @Test fun dayNumbersExcludeUnknownAndDistinguishMissingPlanFromKnownZero() {
         val d=JSONObject().put("actual_outage_minutes",30).put("observed_minutes",120).put("unknown_minutes",600).put("planned_overlap_minutes",20).put("unplanned_observed_minutes",10)
         assertEquals(DayNumbers(90.0,30.0,20.0,10.0,600.0),dayNumbers(d))

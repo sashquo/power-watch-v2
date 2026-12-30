@@ -15,7 +15,8 @@ fun currentRun(day: JSONObject?,device: JSONObject?,now: Long): StoryPeriod? {
     val observed=timestamp(device?.optString("last_observed_at"))?:return null
     val all=runCatching {dayStory(day,now).filter {!it.planned}}.getOrDefault(emptyList())
     val last=all.lastOrNull {it.state!="UNKNOWN"}?:return null
-    if(last.state!=state||observed-last.end !in 0..15*60000L||now-last.end !in 0..15*60000L)return null
+    val maxGap = gridReadingTtlSeconds(device ?: return null) * 1000L
+    if(last.state!=state||observed-last.end !in 0..maxGap||now-last.end !in 0..maxGap)return null
     val transition=timestamp(device?.optString("last_transition_at"))
     if(transition!=null&&transition>last.end)return null
     var start=last.start

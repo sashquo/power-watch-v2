@@ -6,9 +6,10 @@ import java.time.Instant
 internal data class RadiusReading(
     val state: String,
     val observed: Instant,
-    val since: Instant?
+    val since: Instant?,
+    private val ttlSeconds: Long
 ) {
-    fun isCurrent(now: Instant) = observed <= now && observed >= now.minusSeconds(900)
+    fun isCurrent(now: Instant) = ttlSeconds > 0 && observed <= now && observed >= now.minusSeconds(ttlSeconds)
 
     fun fields(): Map<String, String> = buildMap {
         put("effective_state", state)
@@ -16,11 +17,10 @@ internal data class RadiusReading(
         if (since != null) put(startKey(state), since.toString())
     }
 
-    // State transitions bypass the schedule throttle. An unchanged state needs
-    // a newer observation periodically so its 15-minute lifetime can renew.
+    // Renew unchanged readings at a third of the source lifetime when a new observation arrives.
     fun shouldSend(lastState: String?, lastObserved: Instant?, lastStart: Instant?): Boolean =
         lastObserved == null || (observed > lastObserved &&
-            (state != lastState || since != lastStart || observed >= lastObserved.plusSeconds(300)))
+            (state != lastState || since != lastStart || observed >= lastObserved.plusSeconds(ttlSeconds / 3)))
 
     companion object {
         private fun startKey(state: String) =
@@ -28,15 +28,13 @@ internal data class RadiusReading(
 
         fun read(status: JSONObject, now: Instant): RadiusReading? {
             if (status.opt("api_version") != 1) return null
-            val devices = status.optJSONArray("devices") ?: return null
-            if (devices.length() != 1) return null
-            val d = devices.optJSONObject(0) ?: return null
+            val d = primaryGridDevice(status) ?: return null
             val state = d.optString("effective_state")
             if (state != "POWER_ON" && state != "POWER_OFF") return null
             val observed = runCatching { Instant.parse(d.getString("last_observed_at")) }.getOrNull() ?: return null
             val since = runCatching { Instant.parse(d.getString(startKey(state))) }.getOrNull()
                 ?.takeIf { it > Instant.EPOCH && it <= observed }
-            return RadiusReading(state, observed, since).takeIf { it.isCurrent(now) }
+            return RadiusReading(state, observed, since, gridReadingTtlSeconds(d)).takeIf { it.isCurrent(now) }
         }
     }
 }

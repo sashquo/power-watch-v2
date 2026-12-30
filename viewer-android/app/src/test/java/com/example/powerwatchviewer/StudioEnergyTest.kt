@@ -120,4 +120,32 @@ class StudioEnergyTest {
         assertTrue(idle.isNull("discharge_remaining_min"))
         assertTrue(idle.isNull("charge_remaining_min"))
     }
+
+    @Test fun rapidTakesPrecedenceAndMustNotRefreshTheOldWattage() {
+        val history = projectStudioEnergy(response(sample(33)), now)
+        val fast = projectStudioEnergy(response(sample(1).put("output_total_w", 0)).put("fresh_for_s",5), now)
+        val combined = combineStudioEnergy(history,fast,null,now)
+        assertTrue(combined.getBoolean("rapid"))
+        assertEquals(0,combined.getJSONObject("current").getInt("output_total_w"))
+        assertEquals(1,combined.getJSONArray("items").length())
+        assertFalse(combineStudioEnergy(history,fast,null,now.plusSeconds(5)).getBoolean("fresh"))
+        val lost = projectStudioEnergy(response(sample(0).put("online",false)),now)
+        assertTrue(combineStudioEnergy(history,lost,null,now).isNull("current"))
+        val recovered=projectStudioEnergy(response(sample(0)),now)
+        assertEquals(218,combineStudioEnergy(recovered,fast,null,now).getJSONObject("current").getInt("output_total_w"))
+    }
+
+    @Test fun acRangeSplitsMissingMinutesAndRejectsStaleDayAndOverlaps() {
+        val instant=Instant.parse("2026-12-30T01:00:00Z")
+        val doc=JSONObject().put("api_version",1).put("as_of",instant.toString())
+            .put("from","2026-12-29T22:00:00Z").put("date_local","2026-12-30")
+            .put("periods",JSONArray("[[0,49,false],[50,180,true]]"))
+        val out=projectAcDay(doc,instant)!!
+        assertEquals(49,out.getInt("off"))
+        assertEquals(130,out.getInt("on"))
+        assertEquals(2,out.getJSONArray("arcs").length())
+        assertTrue(projectAcDay(doc, instant.plusSeconds(86400))==null)
+        doc.put("periods",JSONArray("[[0,100,false],[30,70,true]]"))
+        assertTrue(projectAcDay(doc,instant)==null)
+    }
 }

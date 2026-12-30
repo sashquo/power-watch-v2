@@ -19,7 +19,7 @@ case "$1" in
         ;;
     status)
         if cru l | grep -Fq "$job #$name#"; then echo scheduled; else echo unscheduled; fi
-        for f in status last-ack rejected; do
+        for f in status last-ack rejected live-status; do
             if [ -f "/tmp/power-watch-usb/$f" ]; then cat "/tmp/power-watch-usb/$f"; fi
         done
         ;;

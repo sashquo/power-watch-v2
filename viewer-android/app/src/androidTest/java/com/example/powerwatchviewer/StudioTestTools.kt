@@ -39,5 +39,6 @@ internal fun waitStudio(expression: String = "!!document.querySelector('.app')")
         if (studioEval("Boolean($expression)") == "true") return
         Thread.sleep(80)
     }
-    error("Studio condition failed: $expression")
+    val context = studioEval("document.querySelector('.app')?.innerText?.slice(0,350)")
+    error("Studio condition failed: $expression. Rendered: $context")
 }

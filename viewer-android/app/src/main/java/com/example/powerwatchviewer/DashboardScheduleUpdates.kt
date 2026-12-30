@@ -127,7 +127,7 @@ internal fun DashboardPublishedSchedule(day: DashboardPublishedDay, today: Local
             verticalAlignment = Alignment.CenterVertically) {
             Text(dateLabel, Modifier.weight(1f), color = DashboardText, fontFamily = DashboardMono, fontSize = 11.sp)
             if (day.saved) {
-                Text("Збережений графік", color = DashboardMuted, fontFamily = DashboardMono, fontSize = 10.sp)
+                Text(if (day.status == "EmergencyShutdowns") "Орієнтовно · екстрені" else "Збережений графік", color = DashboardMuted, fontFamily = DashboardMono, fontSize = 10.sp)
             }
         }
         val outages = day.intervals.filter { it.state == "POWER_OFF" }.map { it.start to it.end }

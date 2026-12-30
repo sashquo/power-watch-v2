@@ -1,0 +1,36 @@
+import {GRID_ID, GRID_TTL, gridPrimary, gridReading} from './grid.js';
+import {persistEvents} from './ingest.js';
+import {RELAY_DEVICE} from './ecoflow-relay.js';
+import {project} from './ecoflow-studio.js';
+
+// Consume only the authenticated, durable USB feed. The on-demand display
+// stream is deliberately excluded so closing the Viewer cannot disable alerts.
+export async function syncGrid(env, now=Date.now()) {
+  if (!gridPrimary(env)) return;
+  const feed=env.ECOFLOW_STUDIO_DB;
+  if (!feed || feed===env.DB) throw new Error('missing_grid_feed');
+  const cutoff=new Date(now-GRID_TTL*1000).toISOString(), asOf=new Date(now).toISOString();
+  const {results}=await feed.prepare(`SELECT observed_at,online,
+      CASE WHEN length(fields_json)<=8192 THEN fields_json ELSE '{}' END AS report
+    FROM ecoflow_telemetry
+    WHERE device_id=? AND source='relay' AND timestamp_basis='relay' AND retained=0
+      AND observed_at>=? AND observed_at<=? AND received_at<=?
+    ORDER BY observed_at DESC,received_at DESC,id DESC LIMIT 8`).bind(RELAY_DEVICE,cutoff,asOf,asOf).all();
+  const readings = new Map();
+  for (const row of results) {
+    const present=gridReading(project(row));
+    const at=row.observed_at;
+    if (!readings.has(at) || readings.get(at)!==present) readings.set(at,readings.has(at)?null:present);
+  }
+  if (!readings.size) return;
+  // On first activation establish just one baseline. Do not notify for any
+  // transitions that happened before selection of this source.
+  const started=await env.DB.prepare('SELECT 1 FROM device_state WHERE device_id=?').bind(GRID_ID).first();
+  const batch=Array.from(readings, ([observed_at,present])=>({
+    event_id:'ef-usb-'+Date.parse(observed_at),device_id:GRID_ID,observed_at,
+    state:present==null?'UNKNOWN':present?'POWER_ON':'POWER_OFF',
+    // No station telemetry, battery percentage or fabricated Android plug code in the public Sensor API.
+    battery_percent:null,plugged:null
+  })).reverse();
+  await persistEvents(started?batch:batch.slice(-1),env,now);
+}

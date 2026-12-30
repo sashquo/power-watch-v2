@@ -29,6 +29,11 @@ const options = {outfile:join(destination,'app.js'), bundle:true, minify:true,
 if (!reference) {
   for (const file of ['index.html','live.css']) await copyFile(file,join(destination,file));
   await build({...options,entryPoints:['app.js']});
+  // Reject the mockup's drawer or controls even if reintroduced by a future ZIP import.
+  const bundle = await read(options.outfile);
+  if (/simulator|Симуляція|\bid[:=]["'](?:capacity|reserve|load)["']|\bclass(?:Name)?[:=]["'](?:availability|sliders|modes)["']/i.test(bundle)) {
+    throw new Error('Preview controls found in the production bundle');
+  }
 } else {
   // Substitute only offline dependencies. Reference is never included in the Viewer APK.
   const original = await read(join(reference,'index.html'));

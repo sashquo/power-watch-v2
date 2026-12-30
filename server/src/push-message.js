@@ -14,7 +14,10 @@ export function pushMessage(p,event,prefs,now=Date.now()) {
   const clock=value=>Number.isFinite(Date.parse(value))?new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value)):'—';
   let title=event?(event.state==='POWER_ON'?'🟢 Світло є':'🔴 Світла немає'):p.category==='test'?'🔔 Тест push':p.category==='planned_start'?'🔴 Вимкнуть о '+clock(context?.start_utc):p.category==='planned_end'?'🟢 Увімкнуть о '+clock(context?.end_utc):p.category==='sensor'?'📡 Немає даних Sensor':'🔄 Графік змінено';
   let body=event?(p.actual_info??''):planned?(p.category==='planned_start'&&context?.end_utc?'До '+when(context.end_utc,now):''):p.category==='schedule'?(context?.diff?p.text:''):p.category==='test'?'Тестове сповіщення':p.category==='sensor'?(p.notification_key.startsWith('stale:')?'Немає даних':'На зв’язку'):'';
-  if(p.category==='sensor')body='';
+  if(p.category==='sensor') {
+    body='';
+    if (p.notification_key.startsWith('stale:ecoflow-usb:')) title='📡 Немає даних EcoFlow';
+  }
   const smart=p.category==='schedule'&&context?.diff?smartChange(context.diff,prefs.schedule_threshold_minutes,now):null;
   if(smart){title=smart.title;body=smart.body;}
   if(planned)title=(p.category==='planned_start'?'🔴 Вимкнуть ':'🟢 Увімкнуть ')+atTime(p.category==='planned_start'?context?.start_utc:context?.end_utc,now);

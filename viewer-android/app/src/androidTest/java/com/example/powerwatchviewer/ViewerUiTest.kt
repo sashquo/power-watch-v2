@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -36,9 +37,85 @@ class ViewerUiTest {
         compose.setContent { PowerTheme { ViewerScreen(ViewerState(connected=true),null) } }
         waitStudio()
         assertEquals("Немає даних", studioEval("document.querySelector('.status').textContent"))
-        assertEquals("Графік недоступний", studioEval("document.querySelector('.eta').textContent"))
+        assertEquals("Очікуємо на графік", studioEval("document.querySelector('.eta').textContent"))
         assertEquals("—", studioEval("document.querySelector('.battery strong').textContent"))
-        assertEquals("0", studioEval("document.querySelectorAll('.events,.stats,.row,.chg,.instrument').length"))
+        assertEquals("2", studioEval("document.querySelectorAll('.events .ev').length"))
+        assertEquals("0", studioEval("document.querySelectorAll('.plan-day').length"))
+        assertEquals("—,—", studioEval("Array.from(document.querySelectorAll('.events .ev .t'),e=>e.textContent.trim()).join(',')"))
+        assertEquals("0", studioEval("document.querySelectorAll('.stats,.row,.chg,.instrument').length"))
+    }
+    @Test fun sameDashboardKeepsBothScheduleDaysAndCardsWhenSupplyChanges() {
+        val date = LocalDate.of(2026, 12, 8)
+        fun at(hour: Int, minute: Int = 0) = date.atStartOfDay(Kyiv).plusHours(hour.toLong())
+            .plusMinutes(minute.toLong()).toInstant()
+        val now = at(14, 30).toEpochMilli()
+        fun plan(d: LocalDate, status: String) = JSONObject().put("date_local", d.toString()).put("status", status)
+        fun slot(start: Int, end: Int) = JSONObject().put("status", "ScheduleApplies")
+            .put("start_utc", at(start).toString()).put("end_utc", at(end).toString())
+        fun payload(emergency: Boolean, saved: Boolean = false): String {
+            val status = if (emergency) "EmergencyShutdowns" else "ScheduleApplies"
+            val plans = JSONArray().put(plan(date, status)).put(plan(date.plusDays(1), status))
+            val slots = if (emergency) JSONArray() else JSONArray().put(slot(13, 16)).put(slot(20, 23)).put(slot(27, 30))
+            val schedule = JSONObject().put("state", if (saved) "STALE" else "FRESH")
+                .put("fetched_at", at(if (saved) 12 else 14, 25).toString())
+                .put("days", plans).put("slots", slots).put("group", "test")
+            val state = ViewerState(connected = true, schedule = schedule, group = "test",
+                status = JSONObject().put("sensor_schedule_group", "test").put("primary_device_id", "ecoflow-usb"))
+            val ac = projectAcDay(JSONObject().put("api_version", 1).put("date_local", date.toString())
+                .put("from", at(0).toString()).put("as_of", at(14, 30).toString())
+                .put("periods", JSONArray("[[0,60,false],[60,360,true],[361,780,true],[780,799,false],[800,870,false]]")),
+                at(14, 30))
+            return studioDay(state, now, acPresent = false, acDay = ac).put("palette", 0)
+                .put("energy", JSONObject().put("fresh", false).put("items", JSONArray())).toString()
+        }
+        val data = mutableStateOf(payload(emergency = true))
+        compose.setContent { StudioDashboard(data.value, 0, {}, {}) }
+        val clocks = "Array.from(document.querySelectorAll('.events .ev .t'),e=>e.textContent.trim()).join(',')"
+        waitStudio("document.querySelectorAll('.plan-day').length===0 && ($clocks)==='—,—'")
+        assertEquals("1",studioEval("document.body.innerText.split('Екстрені відключення').length-1"))
+        assertEquals("0",studioEval("document.querySelectorAll('.supply').length"))
+        assertEquals("Світла немає", studioEval("document.querySelector('.status').textContent"))
+        assertEquals("Мережа", studioEval("document.querySelector('.sensor-readings h2').textContent"))
+        assertEquals("Без світла,Зі світлом,Без світла",
+            studioEval("Array.from(document.querySelectorAll('.row .hidden-state'),n=>n.textContent).join(',')"))
+        assertEquals("2", studioEval("document.querySelectorAll('.row .bar i').length"))
+        assertEquals("13:00 — зараз", studioEval("document.querySelector('.row.active .iv').textContent.trim()"))
+        assertEquals("false", studioEval("document.body.innerText.includes('AC EcoFlow')"))
+        assertEquals("Екстрені відключення", studioEval("document.querySelector('.eta').textContent"))
+        assertEquals("0",studioEval("document.querySelectorAll('summary,.simulator').length"))
+        val savedPlan = payload(emergency = false, saved = true)
+        assertEquals(listOf("16:00","20:00"),JSONObject(savedPlan).getJSONArray("events").objects().map { it.getString("time") })
+        compose.runOnIdle { data.value = savedPlan }
+        compose.waitForIdle()
+        waitStudio("($clocks)==='16:00,20:00'")
+        val windows = "Array.from(document.querySelectorAll('.plan-day'),e=>e.textContent).join(' ')"
+        assertTrue(studioEval(windows).contains("13:00–16:00"))
+        assertTrue(studioEval(windows).contains("03:00–06:00"))
+        assertFalse(studioEval("document.querySelector('.eta').textContent").contains("Буде через"))
+        compose.runOnIdle { data.value = payload(emergency = false) }
+        compose.waitForIdle()
+        waitStudio("document.querySelector('.eta').textContent.includes('Буде через')")
+        assertEquals("16:00,20:00", studioEval(clocks))
+        compose.runOnIdle { data.value = payload(emergency = true) }
+        compose.waitForIdle()
+        waitStudio("($clocks)==='—,—'")
+        assertFalse(studioEval(windows).contains("13:00–16:00"))
+        val emergency = JSONObject(payload(emergency = true)).apply {
+            put("days",JSONObject(savedPlan).getJSONArray("days").apply {
+                getJSONObject(0).put("status","EmergencyShutdowns")
+            })
+            put("events",JSONObject(savedPlan).getJSONArray("events").apply {
+                objects().forEach { it.put("approximate", true) }
+            })
+        }
+        compose.runOnIdle { data.value = emergency.toString() }
+        compose.waitForIdle()
+        waitStudio("($clocks)==='16:00,20:00'")
+        assertTrue(studioEval("document.querySelector('.events').innerText").contains("Орієнтовно"))
+        assertEquals("Екстрені відключення",studioEval("document.querySelector('.eta').textContent"))
+        assertEquals("true",studioEval("document.documentElement.scrollWidth<=innerWidth"))
+        capture("reference-plan.png")
+        assertEquals("2", studioEval("document.querySelectorAll('.plan-day').length"))
     }
     @Test fun repeatedPowerNotificationsReturnToTheTopOfHome() {
         val request=mutableLongStateOf(1L)
@@ -87,7 +164,7 @@ class ViewerUiTest {
         compose.setContent { val d=LocalDensity.current;CompositionLocalProvider(LocalDensity provides Density(d.density,1.6f)) { PowerTheme { ViewerScreen(ViewerState(connected=true,location="TEST location"),null) } } }
         waitStudio()
         assertEquals("Немає даних", studioEval("document.querySelector('.status').textContent"))
-        assertEquals("Графік недоступний", studioEval("document.querySelector('.eta').textContent"))
+        assertEquals("Очікуємо на графік", studioEval("document.querySelector('.eta').textContent"))
         assertEquals("5", studioEval("document.querySelectorAll('.palettes button').length"))
         assertEquals("true", studioEval("document.documentElement.scrollWidth <= innerWidth"))
         val text = studioEval("document.querySelector('.app').innerText")

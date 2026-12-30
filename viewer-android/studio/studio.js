@@ -1,5 +1,5 @@
-import { chartGeometry, minuteSeries } from './telemetry.mjs';
-window.createStudio=({html,Hero,useEffect,useRef,useState,reduce})=>{
+import { chartGeometry, minuteSeries, dayNotice } from './telemetry.mjs';
+window.createStudio=({html,Hero,Upcoming,useEffect,useRef,useState,reduce})=>{
  const duration=n=>n==null?'—':n<1?'менше 1 хв':[n>=60?`${Math.floor(n/60)} год`:'',n%60?`${n%60} хв`:''].filter(Boolean).join(' ');
  const clock=m=>[Math.floor(m/60)%24,m%60].map(n=>String(n).padStart(2,'0')).join(':');
  function Liquid({soc,mode,palette,state}){
@@ -16,31 +16,23 @@ window.createStudio=({html,Hero,useEffect,useRef,useState,reduce})=>{
    }draw(0);return()=>cancelAnimationFrame(frame)
   },[mode,soc,palette,state]);return html`<canvas class="water" width="400" height="400" ref=${ref} aria-hidden="true"/>`
  }
- const capacity=2048,efficiency=.9,idle=12,input=1800,maxPower=3000;
- function series(charging,soc,load,now){
-  let charge=soc;const rows=[];
-  for(let i=0;i<=60&&charge<=100&&charge>=0;i++){
-   const watts=!i?(charging?input:load):Math.min(maxPower,Math.round(charging?input*(1+.025*Math.sin(i*.6)-.12*Math.exp(-((i-20)**2)/9)):load*(1+.13*Math.sin(i*.68)-.09*Math.sin(i*.25))+450*Math.exp(-((i-21)**2)/4)+280*Math.exp(-((i-48)**2)/8)));
-   rows.unshift({time:clock(now-i),watts,soc:+charge.toFixed(1)});
-   charge+=(charging?-watts*efficiency:(watts+idle)/efficiency)*100/(capacity*60);
-  }return rows
- }
+ const idle=12,maxPower=3000;
  function glyph(type){
   const shapes={power:'M14 2 4 14h7l-1 8 10-12h-7z',timer:'M9 2h6 M12 5a8.5 8.5 0 1 0 .01 0 M12 9v4l3 2 M19 7l1.5-1.5',battery:'M4 6h14q2 0 2 2v8q0 2-2 2H4q-2 0-2-2V8q0-2 2-2 M23 10v4 M6 10v4 M10 10v4',plus:'M4 12h16 M12 4v16',minus:'M4 12h16',avg:'M2 14q5-9 10-3t10-2',peak:'M2 17h5l5-12 5 12h5',charge:'M12 21V4m-7 7 7-7 7 7'};
   return html`<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill=${type==='power'?'currentColor':'none'} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round"><path d=${shapes[type]}/></svg>`
  }
- function Metrics({watts,minutes,charging=false,live=false}){
-  return html`<div class="readings"><div><span>${glyph('power')}${charging?(live?'Вхід':'Заряджання'):'Споживання'}</span><strong>${watts??'—'} <small>Вт</small></strong></div><div><span>${glyph('timer')}${charging?'Зарядиться за':'Вистачить на'}</span><strong class=${minutes>=600||minutes<1?'extended':''}>${duration(minutes).split(' ').map((s,i)=>/^\d+$/.test(s)?s+' ':html`<small key=${i}>${s} </small>`)}</strong></div></div>`
+ function Metrics({watts,minutes}){
+  return html`<div class="readings"><div><span>${glyph('power')}Вихід</span><strong>${watts??'—'} <small>Вт</small></strong></div><div><span>${glyph('timer')}Вистачить на</span><strong class=${minutes>=600||minutes<1?'extended':''}>${duration(minutes).split(' ').map((s,i)=>/^\d+$/.test(s)?s+' ':html`<small key=${i}>${s} </small>`)}</strong></div></div>`
  }
- function History({charging,soc,load,now,energy}){
+ function History({charging,energy}){
   const [battery,setBattery]=useState(false),[cursor,select]=useState(null);
-  const rows=energy?minuteSeries(energy.items,charging):series(charging,soc,load,now);
+  const rows=minuteSeries(energy.fresh&&energy.current?[...energy.items,energy.current]:energy.items,charging);
   const n=Math.max(0,rows.length-1);
-  const temperature=energy?energy.current?.battery_temperature_c:(charging?36:32);
+  const temperature=energy.current?.battery_temperature_c;
   const values=rows.map(r=>battery?r.soc:r.watts);
   const {points,top,bottom,line,area,dots,average,peak}=chartGeometry(values,battery,maxPower);
   const index=cursor===null?null:Math.min(n,cursor);
-  const unit=battery?'%':' Вт',name=battery?'Заряд':charging?(energy?'Вхід':'Заряджання'):'Споживання';
+  const unit=battery?'%':' Вт',name=battery?'Заряд':charging?'Вхід':'Споживання';
   const read=i=>rows[i]?`${rows[i].time} · ${values[i]??'—'}${unit}`:'—';
   const delta=values[n]!=null&&values[0]!=null?+(values[n]-values[0]).toFixed(1):null;
   return html`<section class="historyMini" aria-label="Історія EcoFlow">
@@ -54,34 +46,38 @@ window.createStudio=({html,Hero,useEffect,useRef,useState,reduce})=>{
    <div class="axis"><span>${rows[0].time}</span>${n>2&&html`<span>${rows[Math.round(n/2)].time}</span>`}<span>${rows[n].time}</span></div>
    <div class="averages">${battery?html`<span>${glyph('battery')}Зміна заряду</span><b>${delta>0?'+':''}${delta??'—'} в. п.</b>`:html`<span>${glyph('avg')}Сер. <b>${average??"—"} Вт</b></span><span>${glyph('peak')}Пік <b>${peak??"—"} Вт</b></span>`}</div>`}</section>`
  }
- function Budget({load,soc,reserve,minutes,now,live,sample,etaClock}){
-  // Use the device's own time estimate to infer the usable budget at this load.
-  // The mock's 5% cutoff is a simulation setting only.
-  const report=sample?.discharge_remaining_min;
-  const wh=live ? (report!=null && load!=null ? report*(load+idle)/60 : null) : (soc-reserve)*capacity*efficiency/100;
-  const runtime=live?report:wh*60/(load+idle),known=minutes>0 && wh!=null && runtime>0;
-  const limit=known?Math.min(maxPower,Math.floor(wh*60/minutes-idle)):null;
-  const short=known && (live ? minutes>runtime : limit<load);
-  const delta=known ? (short?Math.floor(limit-load):Math.max(0,Math.floor(limit-load))) : null;
-  const remaining=!known ? null : live ? Math.max(0,Math.min(soc,soc*(1-minutes/runtime)))
-    : soc-(load+idle)*minutes*100/(60*capacity*efficiency);
+ function Budget({load,soc,minutes,now,sample,etaClock}){
+  // Derive the estimate from the reported runtime at the current load only.
+  const runtime=sample.discharge_remaining_min;
+  const known=minutes>0 && load!=null && runtime>0;
+  const limit=known?Math.min(maxPower,Math.floor(runtime*(load+idle)/minutes-idle)):null;
+  const short=known && minutes>runtime;
+  const delta=known ? Math.floor(limit-load) : null;
+  const remaining=known?Math.max(0,Math.min(soc,soc*(1-minutes/runtime))):null;
   return html`<div class="budget" data-short=${short}>
    <${Metrics} watts=${load} minutes=${runtime==null?null:Math.floor(runtime)}/>
+   ${sample.input_total_w>0&&html`<div class="charge-time">Вхід · ${sample.input_total_w} Вт</div>`}
    ${known&&html`<div class="forecast" aria-live="polite"><div>${glyph('battery')}${short?`До ${etaClock??clock(now+minutes)} бракує`:`О ${etaClock??clock(now+minutes)} залишиться`}<b>${short?duration(Math.ceil(minutes-runtime)):Math.round(remaining)+'%'}</b></div><div>${glyph(short?'minus':'plus')}${limit<0?'Навіть без навантаження не вистачить':delta===0?'Без запасу':short?'Зменшити на':'Можна додати'}${limit>=0&&delta!==0&&html`<b>${Math.abs(delta)} Вт</b>`}</div></div>`}
   </div>`
  }
- return function Studio({mode,load,soc,d,reserve,telemetry,now,palette,live=false,sample}){
-  const off=live?d.state==='off':mode===0,charging=mode===1,stopped=!live&&off&&soc<=reserve,full=live?sample?.charge_remaining_min:Math.ceil((100-soc)*capacity*.6/(input*efficiency));
-  const time=d.events.find(e=>e.kind===(off?'on':'off'))?.time;
-  const delay=live?d.eta:time?Number(time.slice(0,2))*60+Number(time.slice(3))-now:null;
-  const volts=live&&sample?.ac_input_voltage_v!=null?sample.ac_input_voltage_v+' В':d.volts;
-  const hz=live&&sample?.ac_input_frequency_hz!=null?sample.ac_input_frequency_hz+' Гц':d.hz;
+ return function Studio({mode,load,soc,d,telemetry,now,palette,sample}){
+  const off=d.state==='off', charging=mode===1, full=sample?.charge_remaining_min;
+  const delay=d.eta;
+  const volts=sample?.ac_input_voltage_v!=null?sample.ac_input_voltage_v+' В':d.volts;
+  const hz=sample?.ac_input_frequency_hz!=null?sample.ac_input_frequency_hz+' Гц':d.hz;
   const grid=[volts,hz?.replace('.0 ',' ')].filter(v=>v&&!v.includes('—')).join(' · ');
+  const showWatts=!!sample&&(sample.cdc_ok||telemetry);
   return html`<section class="studio" data-mode=${mode===3?2:mode}>
    ${!off&&grid&&html`<div class="mains" style=${{textAlign:'center',margin:0}}>${grid}</div>`}
    <h1 class="status">${d.status[0]} <em>${d.status[1]}</em></h1>
-   <div class="eta">${delay>0?html`${off?'Буде через':'Вимкнуть через'}<b>${duration(delay)}</b>`:d.awaitingSensor?'Чекаємо на сенсор':d.delay>0?html`Затримка<b>${duration(d.delay)}</b>`:d.schedule?(d.state==='unknown'?'Немає даних сенсора':'Без змін за графіком'):'Графік недоступний'}</div>
-   <div class="scene" key=${mode}><${Hero} d=${d}><div class="battery sphere">${telemetry&&html`<${Liquid} palette=${palette} state=${d.state} soc=${soc} mode=${stopped||mode===3?2:mode}/>`}<span>EcoFlow</span><strong>${telemetry?html`${soc}<small>%</small>`:'—'}</strong><span>${!telemetry?'Немає даних':stopped?'Резерв':mode===-1?'—':['Розряд','Заряджання','Очікування','Повний заряд'][mode]}</span></div><//></div>
-   ${telemetry&&(mode===0||charging)&&html`<div class="instrument">${stopped?html`<div class="warning">Живлення зупинено · Резерв ${reserve}%</div>`:html`${mode===0?html`<${Budget} ...${{load,soc,reserve,minutes:off?delay:null,now,live,sample,etaClock:d.etaClock}}/>`:html`<${Metrics} charging live=${live} watts=${live?sample?.input_total_w:input} minutes=${full}/>`}<${History} key=${mode} ...${{charging,soc,load,now,energy:live?d.energy:null}}/>`}</div>`}</section>`
+   <div class="eta">${delay>0?html`${off?'Буде через':'Вимкнуть через'}<b>${duration(delay)}</b>`:d.awaitingSensor?'Чекаємо на сенсор':d.delay>0?html`Затримка<b>${duration(d.delay)}</b>`:dayNotice(d)}</div>
+   <div class="scene"><${Hero} d=${d}><div class="battery sphere">${telemetry&&html`<${Liquid} palette=${palette} state=${d.state} soc=${soc} mode=${mode===3?2:mode}/>`}<span>EcoFlow</span><strong>${telemetry?html`${soc}<small>%</small>`:'—'}</strong><span>${!telemetry?'Немає даних':mode===-1?'—':['Розряд','Заряджання','Очікування','Повний заряд'][mode]}</span></div><//></div>
+   <${Upcoming} d=${d}/>
+   ${showWatts&&html`<div class="instrument">
+   ${mode!==0?html`<div class="readings">
+      <div><span>${glyph('charge')}Вхід</span><strong>${sample.input_total_w??'—'} <small>Вт</small></strong></div>
+      <div><span>${glyph('power')}Вихід</span><strong>${sample.output_total_w??'—'} <small>Вт</small></strong></div></div>
+      ${charging&&full!=null&&html`<div class="charge-time">До повного заряду · ${duration(full)}</div>`}`:html`<${Budget} ...${{load,soc,minutes:off?delay:null,now,sample,etaClock:d.etaClock}}/>`}
+   <${History} key=${mode} charging=${charging} energy=${d.energy}/></div>`}</section>`
  }
 }

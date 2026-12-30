@@ -3,6 +3,11 @@ import {createServer} from 'node:http';
 import {TestDB} from './database.js';import {manualImport} from '../src/import.js';import {receiveEvents} from '../src/ingest.js';
 import {plannedAllowed,sensorState,deliveryAllowed,cancelInvalidPlanned} from '../src/notification-policy.js';
 import {flushPush,queuePush} from '../src/push.js';import {pushMessage} from '../src/push-message.js';
+import {GRID_ID,GRID_TTL} from '../src/grid.js';
+import {persistEvents} from '../src/ingest.js';
+import {actualContext} from '../src/actual-context.js';
+import {confirmedRestorationAt} from '../src/restoration.js';
+import {readRoute} from '../src/viewer.js';
 const now=Date.parse('2026-10-23T12:00:00Z'),iso=m=>new Date(now+m*60000).toISOString();
 async function fixture(state='POWER_ON') {
   const e={DB:new TestDB(),YASNO_GROUP:'37.1',YASNO_MAPPING_VERIFIED:'true'};
@@ -14,6 +19,61 @@ async function fixture(state='POWER_ON') {
 }
 const event=(state,kind,minute)=>({event_id:randomUUID(),device_id:'TEST',state,kind,observed_at:iso(minute),battery_percent:80,plugged:state==='POWER_ON'?1:0});
 const ingest=(e,events)=>receiveEvents(new Request('https://test.invalid/v1/events',{method:'POST',body:JSON.stringify({events})}),e);
+const gridEvent=(state,seconds)=>({...event(state,'heartbeat',seconds/60),device_id:GRID_ID,battery_percent:null,plugged:null});
+test('EcoFlow is the sole active source, even offline. Pixel remains queryable only as history',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const {e,c}=await fixture();
+  const pixel=event('POWER_OFF','transition',-.75);
+  await ingest(e,[pixel]);
+  e.ECOFLOW_GRID_PRIMARY='true';
+  assert.equal(await sensorState(e,c.group),null);
+  assert.equal(await deliveryAllowed(e,{category:'power'},pixel),false);
+  assert.equal(await deliveryAllowed(e,{category:'sensor',notification_key:'stale:TEST:'+iso(-1)},null),false);
+  const query=async path=>(await readRoute(new Request('https://test.invalid/v1/'+path),e)).json();
+  assert.deepEqual((await query('summary')).devices,[]);
+  const first=gridEvent('POWER_OFF',-90),on=gridEvent('POWER_ON',-30);
+  await persistEvents([first,on],e);
+  assert.equal(await sensorState(e,c.group),'POWER_ON');
+  assert.equal(await plannedAllowed(e,'planned_start',c),true);
+  assert.equal(await plannedAllowed(e,'planned_end',c),false);
+  assert.equal(await actualContext(e,on),'Вимкнуть о 16:00');
+  assert.equal(await actualContext(e,on,'1.1'),'');
+  const summary=await query('summary');
+  assert.equal(summary.device_id,GRID_ID);
+  assert.deepEqual(summary.devices,[{device_id:GRID_ID,last_observed_at:on.observed_at,effective_state:'POWER_ON',fresh_for_s:GRID_TTL}]);
+  assert.equal((await query('timeline?device_id=TEST')).actual_on_minutes,0.25);
+  assert.equal((await query('analytics?from=2026-10-23&to=2026-10-23')).totals.actual_outage_minutes,1);
+  assert.equal((await query('schedule/stability?device_id='+GRID_ID)).comparison.device_id,GRID_ID);
+  assert.equal((await query('schedule/stability?device_id=TEST')).comparison,null);
+  e.ECOFLOW_GRID_PRIMARY='false';
+  assert.equal(await sensorState(e,c.group),'POWER_OFF');
+  assert.equal((await query('summary')).device_id,'TEST');
+  assert.equal(await deliveryAllowed(e,{category:'power'},on),false);
+});
+test('An unknown HID read, expiry and reconnect suppress old push and restoration proofs',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const {e,c}=await fixture(); e.ECOFLOW_GRID_PRIMARY='true';
+  const on=gridEvent('POWER_ON',-60),notice={category:'power'};
+  await persistEvents([gridEvent('POWER_OFF',-120),on],e);
+  const proof=()=>confirmedRestorationAt(e,GRID_ID,'POWER_ON');
+  assert.equal(await proof(),on.observed_at);
+  assert.equal(await deliveryAllowed(e,notice,on),true);
+  const expires=Date.parse(on.observed_at)+GRID_TTL*1000;
+  assert.equal(await sensorState(e,c.group,expires),'POWER_ON');
+  assert.equal(await sensorState(e,c.group,expires+1),null);
+  assert.equal(await deliveryAllowed(e,notice,on,expires+1),false);
+  const stale={category:'sensor',notification_key:'stale:'+GRID_ID+':'+iso(0)};
+  assert.equal(await deliveryAllowed(e,stale,null,expires+1),true);
+  await persistEvents([gridEvent('UNKNOWN',-30)],e);
+  assert.equal(await sensorState(e,c.group),null);
+  assert.equal(await proof(),null);
+  assert.equal(await deliveryAllowed(e,notice,on),false);
+  await persistEvents([gridEvent('POWER_ON',0)],e);
+  assert.equal(await sensorState(e,c.group),'POWER_ON');
+  assert.equal(await proof(),null);
+  assert.equal(await deliveryAllowed(e,notice,on),false);
+  assert.equal(await deliveryAllowed(e,stale,null,expires+1),false);
+});
 async function notice(e,c,key='TEST-plan') {
   await e.DB.prepare("INSERT INTO notification_log(notification_key,text,created_at,category,expires_at,context_json) VALUES(?,?,?,'planned_start',?,?)").bind(key,'old joke must not survive',iso(0),iso(5),JSON.stringify(c)).run();
   return e.DB.prepare('SELECT * FROM notification_log WHERE notification_key=?').bind(key).first();
@@ -78,6 +138,29 @@ async function fcmFixture() {
   await e.DB.prepare("INSERT INTO viewer_sessions(session_hash,installation_id,created_at,expires_at,push_token,preferences) VALUES('TEST','TEST',?,?,'TEST-token','{}')").bind(iso(0),iso(100)).run();
   await notice(e,c);await queuePush(e,'TEST-plan');return {e,c};
 }
+test('FCM keeps subscribers but expires an AC alert at the end of the measurement lifetime',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const {e}=await fcmFixture();
+  // Keep the phone and schedule subscription in the DB across the switchover.
+  await e.DB.prepare("UPDATE viewer_sessions SET schedule_group='2.1'").run();
+  const phone=event('POWER_OFF','transition',-.5);
+  await ingest(e,[phone]);
+  e.ECOFLOW_GRID_PRIMARY='true';
+  const on=gridEvent('POWER_ON',-110);
+  await persistEvents([gridEvent('POWER_OFF',-140),on],e);
+  const delivered=[];
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    if(url.includes('oauth2'))return Response.json({access_token:'test',expires_in:3600});
+    delivered.push(JSON.parse(options.body).message);
+    return Response.json({name:'test'});
+  });
+  await flushPush(e);
+  assert.equal(delivered.length,1);
+  assert.equal(delivered[0].data.event_id,'power:'+on.event_id);
+  assert.equal(delivered[0].data.body,'');
+  assert.equal(delivered[0].android.ttl,'40s');
+  assert.equal(Date.parse(delivered[0].data.expires_at),Date.parse(on.observed_at)+GRID_TTL*1000);
+});
 test('Sensor changes during OAuth: no stale planned push is handed to FCM',async t=>{
   t.mock.timers.enable({apis:['Date'],now});const {e}=await fcmFixture(),prior=globalThis.fetch;let oauth=0,sends=0;
   globalThis.fetch=async url=>{if(url.includes('oauth2')){oauth++;await e.DB.prepare("UPDATE device_state SET last_known_state='POWER_OFF'").run();return Response.json({access_token:'TEST',expires_in:3600});}sends++;return Response.json({name:'TEST'});};

@@ -1,5 +1,6 @@
 import {decodeEcoFlowMetric} from './ecoflow-metrics.js';
 import {RELAY_DEVICE} from './ecoflow-relay.js';
+import {kyivDate, kyivMinuteToUtc} from './schedule.js';
 import {equal, session} from './security.js';
 
 const FRESH_SECONDS = 150;
@@ -23,7 +24,7 @@ const WINDOW_SQL = `
   FROM minutes m JOIN ecoflow_telemetry t ON t.id=m.id
   WHERE m.position=1 ORDER BY t.observed_at ASC LIMIT 61`;
 
-function project(row) {
+export function project(row) {
   const fields = JSON.parse(row.report);
   const online = row.online === 1 && fields?.['/extra/usb/version'] === 1;
   const hid = online && fields['/extra/usb/hid_ok'] === true;
@@ -70,9 +71,63 @@ export async function studioWindow(db, now) {
   };
 }
 
+
+// The live slot is independent of the durable minute history. No session, raw
+// fields or commands pass through it. Only an open, authorized Viewer renews it.
+const LIVE_SECONDS = 5;
+export async function putLive(db, sample, now) {
+  if (sample) {
+    const reading = project({observed_at:sample.observedAt, online:Number(sample.online),
+      report:JSON.stringify(sample.fields)});
+    await db.prepare(`UPDATE ecoflow_live SET observed_at=?,reading=?
+      WHERE singleton=1 AND requested_until>? AND (observed_at IS NULL OR observed_at<?)`)
+      .bind(sample.observedAt, JSON.stringify(reading), now, sample.observedAt).run();
+  }
+  const row = await db.prepare('SELECT requested_until FROM ecoflow_live WHERE singleton=1').first();
+  return {live_for_s:Math.min(20, Math.max(0, Math.ceil((row.requested_until - now)/1000)))};
+}
+
+async function readLive(db, now) {
+  const row = await db.prepare('SELECT requested_until,observed_at,reading FROM ecoflow_live WHERE singleton=1').first();
+  if (row.requested_until < now + 10_000) {
+    await db.prepare('UPDATE ecoflow_live SET requested_until=? WHERE singleton=1 AND requested_until<?')
+      .bind(now + 20_000, now + 10_000).run();
+  }
+  const age = now - Date.parse(row.observed_at);
+  const current = age >= 0 && age <= LIVE_SECONDS*1000 && row.reading ? JSON.parse(row.reading) : null;
+  return {api_version:1, mode:'shadow', provider:'relay', device_id:RELAY_DEVICE, as_of:iso(now),
+    fresh_for_s:LIVE_SECONDS, fresh:current?.online===true, items:current ? [current] : []};
+}
+
+// Compress the station's AC input by UTC minute. A missing HID read or minute
+// stays uncovered. AC presence never changes Sensor records or alert rules.
+export async function acDay(db, now) {
+  const date = kyivDate(iso(now));
+  const from = kyivMinuteToUtc(date,0);
+  const {results} = await db.prepare(`WITH sampled AS (
+      SELECT observed_at,online,fields_json,ROW_NUMBER() OVER (
+        PARTITION BY substr(observed_at,1,16) ORDER BY observed_at DESC,received_at DESC,id DESC) AS rn
+      FROM ecoflow_telemetry WHERE device_id=? AND observed_at>=? AND observed_at<=?
+        AND received_at<=? AND source='relay' AND timestamp_basis='relay' AND retained=0
+    ) SELECT observed_at, CASE WHEN online=1 AND json_extract(fields_json,'$."/extra/usb/version"')=1
+      AND json_type(fields_json,'$."/extra/usb/hid_ok"')='true'
+      THEN json_type(fields_json,'$."/extra/usb/ac_present"') END AS ac
+      FROM sampled WHERE rn=1 ORDER BY observed_at LIMIT 1500`)
+    .bind(RELAY_DEVICE,from,iso(now),iso(now)).all();
+  const periods = [];
+  for (const row of results) {
+    if (!['true','false'].includes(row.ac)) continue;
+    const min = Math.floor((Date.parse(row.observed_at)-Date.parse(from))/60000);
+    const present = row.ac==='true', last = periods.at(-1);
+    if (last && last[1]===min && last[2]===present) last[1]++;
+    else periods.push([min,min+1,present]);
+  }
+  return {api_version:1, date_local:date, from, as_of:iso(now), periods};
+}
+
 // Only the main Worker's explicitly granted Viewer sessions can see this feed.
 // Never send the bearer to another Worker or open the relay's write API.
-export async function studioRoute(request, env, respond) {
+export async function studioRoute(request, env, respond, path) {
   const viewer = await session(request, env);
   if (!viewer) return respond({error:'unauthorized'}, 401);
   if (request.method !== 'GET') return respond({error:'method_not_allowed'}, 405);
@@ -86,6 +141,11 @@ export async function studioRoute(request, env, respond) {
   const db = env.ECOFLOW_STUDIO_DB;
   if (!db || db === env.DB) return respond({error:'studio_unavailable'}, 503);
   try {
+    if (path === '/v1/ecoflow/studio/live') {
+      if (env.ECOFLOW_LIVE_ENABLED !== 'true') return respond({error:'not_found'},404);
+      return respond(await readLive(db, Date.now()));
+    }
+    if (path === '/v1/ecoflow/studio/ac') return respond(await acDay(db, Date.now()));
     return respond(await studioWindow(db, Date.now()));
   } catch {
     return respond({error:'studio_unavailable'}, 503);

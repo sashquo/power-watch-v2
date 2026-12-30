@@ -1,4 +1,4 @@
-// Device direction and the city's supply are independent. Never infer one from the other.
+// Only native code applies the installation-specific grid source policy.
 export const clock = m => [Math.floor(m/60)%24,m%60].map(n=>String(n).padStart(2,'0')).join(':');
 
 export function liveMode(energy) {
@@ -7,7 +7,7 @@ export function liveMode(energy) {
   const telemetry = Number.isFinite(soc);
   const mode = !telemetry ? -1 : sample.battery_direction === 1 ? 0 :
     sample.battery_direction === 2 ? 1 : sample.battery_direction === 0 ? (soc===100 ? 3 : 2) : -1;
-  return {mode, telemetry, soc, load:sample?.output_total_w ?? null, live:true, sample};
+  return {mode, telemetry, soc, load:sample?.output_total_w ?? null, sample};
 }
 
 // Keep minutes with no reading empty, including failures of just one of the USB interfaces.
@@ -64,4 +64,32 @@ export function chartGeometry(values, battery, maxPower) {
   const average=valid.length?Math.round(valid.reduce((a,b)=>a+b)/valid.length):null;
   return {points, line:paths.join(' '), area:areas.join(' '), dots, bottom, top,
     average, peak:valid.length?max:null};
+}
+
+// The dial follows the selected source. Never replace Sensor history with
+// station observations or promote the schedule to a measured interval.
+export function dayNotice(d) {
+  if (d.emergency) return 'Екстрені відключення';
+  if (d.waiting) return 'Очікуємо на графік';
+  if (d.saved) return 'Збережений графік';
+  if (!d.schedule) return d.syncError?'Не вдалося оновити графік':'Очікуємо на графік';
+  if (d.days?.[0]?.status==='NoOutages') return 'Без планових відключень';
+  if (d.state==='unknown' || d.events?.some(e=>e.time!=='—')) return 'За графіком';
+  return 'Без змін за графіком';
+}
+
+export function planLabel(day) {
+  if (day.status==='EmergencyShutdowns') return 'Екстрені відключення';
+  if (day.status==='WaitingForSchedule') return 'Ще не опубліковано';
+  if (day.status==='NoOutages') return 'Без відключень';
+  if (day.windows?.length) return '';
+  return 'Ще не опубліковано';
+}
+
+const kyivTime = new Intl.DateTimeFormat('uk-UA',{
+  timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
+});
+export function readingTime(sample) {
+  const t=Date.parse(sample?.observed_at);
+  return Number.isFinite(t)?kyivTime.format(t):'';
 }

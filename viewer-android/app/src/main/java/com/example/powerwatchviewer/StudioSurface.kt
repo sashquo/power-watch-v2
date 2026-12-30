@@ -120,10 +120,6 @@ internal class StudioSurface(
         if (ready) evaluateJavascript("window.renderStudio(JSON.parse(" + JSONObject.quote(data) + "))", null)
     }
 
-    fun leaveSimulation() {
-        evaluateJavascript("document.querySelector('details')?.removeAttribute('open')", null)
-    }
-
     override fun destroy() {
         receiver?.close()
         super.destroy()
@@ -140,7 +136,7 @@ internal fun StudioDashboard(
         val page = surface
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> { page?.leaveSimulation(); page?.onPause() }
+                Lifecycle.Event.ON_PAUSE -> page?.onPause()
                 Lifecycle.Event.ON_RESUME -> page?.onResume()
                 else -> Unit
             }
@@ -149,7 +145,7 @@ internal fun StudioDashboard(
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(requestTop, surface) {
-        if (requestTop>0) { surface?.leaveSimulation(); surface?.evaluateJavascript("window.scrollTo(0,0)", null) }
+        if (requestTop>0) { surface?.evaluateJavascript("window.scrollTo(0,0)", null) }
     }
     AndroidView(
         modifier = Modifier.fillMaxSize(),

@@ -85,7 +85,8 @@ import java.time.Instant
         if (id == null) model?.closeChange()
         else if (s.connected) model?.loadChange(id)
     }
-    val now = liveClock()
+    // A status or schedule response may be newer than the last 15-second UI tick.
+    val now = remember(liveClock(), s) { System.currentTimeMillis() }
     val date = Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate()
     val devices = s.status?.optJSONArray("devices")?.objects().orEmpty()
     val device = devices.find { it.optString("device_id") == s.deviceId }
@@ -109,8 +110,17 @@ import java.time.Instant
             LaunchedEffect(date) { model?.selectDate(date.toString()) }
             var refreshKey by remember { mutableLongStateOf(0L) }
             val energy = rememberStudioEnergy(model?.repository, s, refreshKey)
-            val data = remember(s, now, palette, energy) {
-                studioDay(s, now).put("palette", palette.ordinal).put("energy", energy).toString()
+            // The dashboard clock ticks every 15 s. Compare live HID readings against
+            // the current instant so a new sample is not mistaken for future data.
+            val primary = s.status?.optString("primary_device_id") == "ecoflow-usb"
+            val acPresent = remember(energy, now, primary) { studioAcInput(energy, System.currentTimeMillis(), primary) }
+            val acDay = energy.optJSONObject("acDay")
+            val hasUsb = energy.optBoolean("observed")
+            val dashboard = remember(s, now, acPresent, acDay, hasUsb) { studioDay(s, now, acPresent, acDay, hasUsb) }
+            val data = remember(dashboard, palette, energy) {
+                // Fast watt updates must not recompute the entire plan or mutate a remembered model.
+                JSONObject(dashboard, dashboard.keys().asSequence().toList().toTypedArray())
+                    .put("palette", palette.ordinal).put("energy", energy).toString()
             }
             Column(Modifier.fillMaxSize().padding(insets)) {
                 if (s.offline || s.error != null) SyncStrip(s) { model?.refresh() }
@@ -141,10 +151,16 @@ import java.time.Instant
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (tools == "plan") {
-                            val schedule = s.schedule?.takeIf { matchesViewerGroup(it, s.group) }
-                            val plans = listOf(homePlanDay(schedule, date, now, s.timeline),
-                                homePlanDay(schedule, date.plusDays(1), now))
-                            dashboardPublishedDays(plans, date).forEach { DashboardPublishedSchedule(it, date) }
+                            val plans = remember(s, date, now) { studioPlans(s, date, now).map(::studioPublishedDay) }
+                            if (plans.first().saved && plans.first().intervals.isNotEmpty()) {
+                                val notice = when {
+                                    dashboard.optBoolean("emergency") -> "Екстрені відключення"
+                                    dashboard.optBoolean("waiting") -> "Очікуємо на графік"
+                                    else -> null
+                                }
+                                if (notice != null) Text(notice, color = DashboardText, fontFamily = DashboardMono)
+                            }
+                            plans.forEach { DashboardPublishedSchedule(it, date) }
                         } else if (model != null) RadiusSettings()
                         if (tools == "radius" && devices.size > 1) {
                             Row(Modifier.horizontalScroll(rememberScrollState()),

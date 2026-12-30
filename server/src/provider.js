@@ -102,31 +102,61 @@ async function yasnoPayload(env) {
   if(!/^\d+$/.test(region)||!/^\d+$/.test(dso))throw invalid();
   const response=await fetch(`https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/${region}/dsos/${dso}/planned-outages`,{headers:{Accept:'application/json'},redirect:'manual',signal:AbortSignal.timeout(12000)});
   if(!response.ok)throw invalid();
+  // Never refresh a suspended or active plan from an expired proxy response.
+  const date=response.headers.get('date'),age=Number(response.headers.get('age')??0);
+  const elapsed=date===null?0:Date.now()-Date.parse(date);
+  if(!Number.isFinite(elapsed)||elapsed < -300000||elapsed>=1800000||!Number.isFinite(age)||age<0||age>=1800)throw invalid();
   const raw=await response.text();if(raw.length>2_000_000)throw invalid();
   const payload=JSON.parse(raw);
   if(!object(payload)||Object.keys(payload).length>100)throw invalid();
   return Object.fromEntries(Object.entries(payload).map(([group,item])=>[group,{...item,source:'YASNO'}]));
 }
 
-function validateFallback(payload,group,now=Date.now()) {
-  const plan=parsePlannedResponse(payload,group);
-  const today=kyivDate(new Date(now).toISOString());
-  const tomorrow=nextDate(today);
-  if(plan.days[0].date_local!==today||plan.days[1].date_local!==tomorrow)throw invalid();
-  const updated=Date.parse(plan.sourceUpdatedAt);
-  if(!Number.isFinite(updated)||updated>now+300000||updated<Date.parse(kyivMinuteToUtc(today,0))-86400000)throw invalid();
-  if(!['ScheduleApplies','NoOutages'].includes(plan.days[0].status))throw invalid();
-  for(const field of ['today','tomorrow']) {
-    const day=payload[group][field];
-    if(!['ScheduleApplies','NoOutages'].includes(day.status))continue;
+const exact = status => status==='ScheduleApplies'||status==='NoOutages';
+
+// Validate every group exposed by the cached fallback, including those that a
+// Viewer might select later. A status without times is never an all-on plan.
+function validateFallback(item,calendar,now) {
+  if(typeof item.updatedOn!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(item.updatedOn))throw invalid();
+  const updated=Date.parse(item.updatedOn);
+  if(!Number.isFinite(updated)||updated>now+300000)throw invalid();
+  for(const {field,date,midnight} of calendar) {
+    const day=item[field];
+    if(!day||!Array.isArray(day.slots)||typeof day.date!=='string')throw invalid();
+    if(day.date!==date&&(!day.date.startsWith(date+'T')||Date.parse(day.date)!==midnight))throw invalid();
+    if(!exact(day.status)) {
+      if(!['EmergencyShutdowns','WaitingForSchedule'].includes(day.status)||day.slots.length)throw invalid();
+      // updatedOn is the last status change. An ongoing emergency may span
+      // multiple dates. Only an explicitly dated, empty notice can use this.
+      continue;
+    }
+    if(updated<calendar[0].midnight-86400000)throw invalid();
     if(day.status==='NoOutages'&&day.slots.length===0)continue;
     let end=0;
     for(const slot of day.slots) {
-      if(slot.start!==end)throw invalid();
+      if(slot.start!==end||!Number.isInteger(slot.end)||slot.end<=end||!['Definite','NotPlanned'].includes(slot.type))throw invalid();
       end=slot.end;
     }
     if(end!==1440||day.slots.some(s=>s.type==='Definite')!==(day.status==='ScheduleApplies'))throw invalid();
   }
+}
+
+function validatedFallback(payload,group,now=Date.now()) {
+  const today=kyivDate(new Date(now).toISOString());
+  const calendar=[{field:'today',date:today},{field:'tomorrow',date:nextDate(today)}]
+    .map(day=>({...day,midnight:Date.parse(kyivMinuteToUtc(day.date,0))}));
+  const valid={};
+  for(const [key,item] of Object.entries(payload)) {
+    if(!/^\d{1,2}\.\d$/.test(key))continue;
+    try {
+      validateFallback(item,calendar,now);
+      valid[key]=item;
+    } catch {
+      if(key===group)throw invalid();
+    }
+  }
+  if(!Object.hasOwn(valid,group))throw invalid();
+  return valid;
 }
 
 export async function providerPayload(env) {
@@ -136,8 +166,7 @@ export async function providerPayload(env) {
   } catch(error) {
     const group=env.YASNO_GROUP;
     if(env.YASNO_MAPPING_VERIFIED!=='true'||!/^\d{1,2}\.\d$/.test(group??''))throw error;
-    const payload=await yasnoPayload(env);
-    validateFallback(payload,group);
+    const payload=validatedFallback(await yasnoPayload(env),group);
     console.warn('schedule_source_fallback',error.reason??'dtek_unavailable');
     return payload;
   }

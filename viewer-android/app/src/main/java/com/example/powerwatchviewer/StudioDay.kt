@@ -16,60 +16,229 @@ private fun studioPower(value: String) = when (value) {
 
 private fun civilMinute(time: Long) = Instant.ofEpochMilli(time).atZone(Kyiv).toLocalTime().toSecondOfDay() / 60
 
+// The station exposes AC directly. Only this configured ATS allows direction as fallback.
+internal fun studioAcInput(energy: JSONObject, now: Long, automaticTransfer: Boolean = false): Boolean? {
+    if (energy.opt("fresh") != true) return null
+    val current = energy.optJSONObject("current") ?: return null
+    if (current.opt("online") != true || current.opt("hid_ok") != true) return null
+    val observed = timestamp(current.optString("observed_at")) ?: return null
+    val ttl = energy.optLong("fresh_for_s")
+    if (ttl !in 1L..150L || now - observed !in 0L..(ttl * 1000L)) return null
+    val ac = current.opt("ac_present")
+    if (ac is Boolean) return ac
+    if (!automaticTransfer || !current.isNull("ac_present")) return null
+    return when (current.opt("battery_direction")) { 1 -> false; 2 -> true; else -> null }
+}
+
+private fun ViewerState.todayTimeline(date: LocalDate) = timeline?.takeIf {
+    it.optString("date_local") == date.toString() && deviceId.isNotBlank() &&
+        (!it.has("device_id") || it.optString("device_id") == deviceId)
+}
+
+// Only the display adapter can use archived hours during an emergency.
+// Never mutate the cached plan, timeline, reminders or Sensor facts.
+private fun emergencyReference(schedule: JSONObject, group: String, date: LocalDate, now: Long): JSONArray? {
+    if (group.isBlank() || schedule.optString("group") != group) return null
+    val reference = schedule.optJSONArray("reference_days")?.objects()?.singleOrNull {
+        it.optString("date_local") == date.toString() && it.optString("status") == "ScheduleApplies"
+    } ?: return null
+    val checked = timestamp(reference.optString("fetched_at")) ?: return null
+    if (checked !in date.minusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli()..now) return null
+    val slots = reference.optJSONArray("slots") ?: return null
+    if (slots.length() !in 1..48) return null
+    var previous = date.atStartOfDay(Kyiv).toInstant().toEpochMilli()
+    val end = date.plusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli()
+    for (i in 0 until slots.length()) {
+        val slot = slots.optJSONObject(i) ?: return null
+        val a = timestamp(slot.optString("start_utc")) ?: return null
+        val b = timestamp(slot.optString("end_utc")) ?: return null
+        if (a < previous || b <= a || b > end || slot.optString("status") != "ScheduleApplies" ||
+            !slot.optString("id").startsWith("$group:$date:") || slot.optString("date_local") != date.toString()) return null
+        previous = b
+    }
+    return slots
+}
+
+// The clock, the inline schedule and the tapped sheet must all use the same two civil days.
+// A timeline can supply saved hours, but never supersede a newer explicit bulletin.
+internal fun studioPlans(state: ViewerState, date: LocalDate, now: Long): List<JSONObject> {
+    val schedule = state.schedule?.takeIf { matchesViewerGroup(it, state.group) }
+    val cached = state.todayTimeline(date)?.takeIf {
+        (state.schedule == null || schedule != null) && matchesViewerGroup(it, state.group)
+    }
+    return listOf(date, date.plusDays(1)).map { day ->
+        val frame = homePlanDay(schedule, day, now, cached)
+        val checked = timestamp(frame.optString("schedule_fetched_at"))
+            ?: timestamp(frame.optString("schedule_checked_at"))
+        val earliest = day.minusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli()
+        val status = frame.optString("day_status")
+        val known = when (status) {
+            "ScheduleApplies" -> homePlanIntervals(frame).any { it.state == "POWER_OFF" }
+            "NoOutages" -> frame.optJSONArray("planned")?.length() == 0
+            "WaitingForSchedule", "EmergencyShutdowns" -> true
+            else -> false
+        }
+        if (checked == null || checked !in earliest..now || !known) {
+            homePlanDay(null, day, now)
+        } else {
+            if (schedule?.isNull("source_error") == false && schedule.optString("source_error").isNotBlank()) {
+                frame.put("schedule_verified", false)
+            }
+            val emergency = status == "EmergencyShutdowns" ||
+                (day == date && schedule?.optString("source_error") == "yasno_emergency")
+            if (emergency && schedule != null) {
+                val slots = emergencyReference(schedule, state.group, day, now)
+                    ?: frame.optJSONArray("planned")?.takeIf { status == "ScheduleApplies" }
+                if (slots != null && slots.length() > 0) {
+                    frame.put("day_status", "ScheduleApplies").put("planned", slots)
+                        .put("schedule_verified", false).put("studio_reference", true)
+                }
+            }
+            frame
+        }
+    }
+}
+
+private fun JSONObject.knownHours() = optString("day_status") in listOf("ScheduleApplies", "NoOutages")
+
+internal fun studioPublishedDay(frame: JSONObject): DashboardPublishedDay {
+    val date = LocalDate.parse(frame.getString("date_local"))
+    val intervals = homePlanIntervals(frame).filter { it.state != "UNKNOWN" }
+    val saved = frame.has("day_status") && !frame.optBoolean("schedule_verified")
+    val bulletin = if (frame.optBoolean("studio_reference")) "EmergencyShutdowns" else frame.optString("day_status", "UNKNOWN")
+    return DashboardPublishedDay(date, intervals, saved, bulletin)
+}
+
+private fun DashboardPublishedDay.toStudioRow(today: LocalDate, now: Long): JSONObject {
+    val bounds = intervals.filter { it.state == "POWER_OFF" }.map { it.start to it.end }
+    val windows = scheduleWindowLabels(date, bounds).map { it.full }
+    return JSONObject().put("label", if (date == today) "Сьогодні" else "Завтра")
+        .put("status", status).put("saved", saved).put("windows", JSONArray(windows))
+        .put("arcs", civilArcs(date, now, intervals))
+}
+
 /** Project only display fields. Never pass a device, a location, raw API JSON or a session to the page. */
-internal fun studioDay(state: ViewerState, now: Long): JSONObject {
+internal fun studioDay(
+    state: ViewerState, now: Long, acPresent: Boolean? = null, acDay: JSONObject? = null,
+    hasUsbObservation: Boolean = false
+): JSONObject {
     val date = Instant.ofEpochMilli(now).atZone(Kyiv).toLocalDate()
     val devices = state.status?.optJSONArray("devices")?.objects().orEmpty()
-    val device = devices.firstOrNull { state.deviceId.isNotBlank() && it.optString("device_id") == state.deviceId }
-    // A backup-powered Sensor suspends its observations. Neither a plan nor EcoFlow can fill that gap.
-    val power = studioPower(effectiveState(device, now))
-    val status = when (power) {
-        "on" -> listOf("Світло", "є")
-        "off" -> listOf("Світла", "немає")
+    val primary = state.status?.optString("primary_device_id") == "ecoflow-usb"
+    val device = if (primary) primaryGridDevice(state.status) else
+        devices.firstOrNull { state.deviceId.isNotBlank() && it.optString("device_id") == state.deviceId }
+    val sensor = if (primary && (hasUsbObservation || acPresent != null)) "unknown" else studioPower(effectiveState(device, now))
+    val stationDay = acDay?.takeIf { primary && it.optString("date") == date.toString() && (it.optJSONArray("rows")?.length() ?: 0) > 0 }
+    val source = when {
+        primary && sensor != "unknown" -> "grid"
+        sensor != "unknown" -> "sensor"
+        acPresent != null -> "ac"
+        else -> "unknown"
+    }
+    val power = when {
+        source != "ac" -> sensor
+        acPresent == true -> "on"
+        else -> "off"
+    }
+    val status = when {
+        primary && power == "on" -> listOf("Світло", "є")
+        primary && power == "off" -> listOf("Світла", "немає")
+        sensor == "on" -> listOf("Світло", "є")
+        sensor == "off" -> listOf("Світла", "немає")
+        acPresent == true -> listOf("Мережа", "є")
+        acPresent == false -> listOf("Мережі", "немає")
         else -> listOf("Немає", "даних")
     }
     val sameGroup = if (state.status?.has("sensor_schedule_group") == true) {
         !state.status.isNull("sensor_schedule_group") && state.status.optString("sensor_schedule_group") == state.group
     } else state.group == BuildConfig.DEFAULT_GROUP && devices.size == 1
     val schedule = state.schedule?.takeIf { matchesViewerGroup(it, state.group) }
-    val plans = listOf(date, date.plusDays(1)).map { homePlanDay(schedule, it, now) }
+    val plans = studioPlans(state, date, now)
     val today = plans.first()
-    val verified = today.optBoolean("schedule_verified") && homePlanIntervals(today).all { it.state != "UNKNOWN" }
-    val timeline = state.timeline?.takeIf {
-        it.optString("date_local") == date.toString() && state.deviceId.isNotBlank() &&
-            (!it.has("device_id") || it.optString("device_id") == state.deviceId)
-    }?.boundedTimeline(now)
+    val verified = today.optBoolean("schedule_verified") && today.knownHours()
+    val published = plans.map(::studioPublishedDay)
+    val notice = schedule?.optString("source_error")?.takeIf { today.has("day_status") }
+    val emergency = published.first().status == "EmergencyShutdowns" || notice == "yasno_emergency"
+    val waiting = today.optString("day_status") == "WaitingForSchedule" || notice == "yasno_waiting"
+    val suspended = waiting || (emergency && !today.optBoolean("studio_reference"))
+    val timeline = state.todayTimeline(date)?.takeIf { !primary || state.deviceId == "ecoflow-usb" }?.boundedTimeline(now)
     val day = dashboardDay(today, timeline, device, now)
-    val forecast = if (verified) {
+    val forecast = if (verified && source == "sensor" && sameGroup) {
         val scoped = state.copy(schedule = schedule, timeline = timeline?.let { day.frame })
-        homeForecast(scoped, device, now, plans)
+        homeForecast(scoped, device, now, plans.mapIndexed { i, frame ->
+            if (frame.optBoolean("studio_reference")) homePlanDay(null, published[i].date, now) else frame
+        })
     } else null
-    val target = forecast?.target?.takeIf { sameGroup }
-    val upcoming = target?.at?.takeIf { it > now }
-    val events = forecast?.events.orEmpty().takeIf { rows -> rows.any { it.at != null } }.orEmpty()
+    val target = forecast?.target
+    val events = forecast?.events?.takeIf { rows -> rows.any { it.at != null } }
+        ?: plannedCards(published, now, power, suspended)
+    // The HID signal can support a forward estimate only when it agrees with the
+    // active local plan. It is never used to manufacture Sensor events or a delay.
+    val acEstimate = source in listOf("ac","grid") && verified && sameGroup &&
+        studioPower(day.planned.firstOrNull()?.state.orEmpty()) == power
+    val upcoming = (if (acEstimate) events.first().at else target?.at?.takeIf { it > now })
+        ?.takeUnless { published[if (it < day.end) 0 else 1].saved }
     fun checkedAt(iso: String?) = timestamp(iso)?.takeIf { it <= now }?.let { plannerTime(it, date.toString()) }
     return JSONObject()
         .put("state", power).put("status", JSONArray(status)).put("now", civilMinute(now))
+        .put("source", source).put("sensorState", sensor).put("acPresent", acPresent ?: JSONObject.NULL)
         .put("volts", JSONObject.NULL).put("hz", JSONObject.NULL)
-        .put("actual", day.arcs(day.actual)).put("plan", if (verified) day.arcs(day.planned) else JSONArray())
-        .put("history", day.history()).put("schedule", verified)
-        .put("events", JSONArray(events.map { it.asStudioEvent(day) }))
+        .put("primaryEcoFlow",primary).put("syncError", state.error != null || state.offline)
+        .put("actual", stationDay?.optJSONArray("arcs") ?: civilArcs(date, now, day.actual))
+        .put("plan", if (today.knownHours() && !suspended) civilArcs(date, now, day.planned) else JSONArray())
+        .put("days", JSONArray(published.map { it.toStudioRow(date, now) }))
+        .put("emergency", emergency).put("waiting", waiting).put("saved", published.first().saved)
+        .put("history", if (primary) {
+            // Use the same transition rule while /ac is loading or offline.
+            val runs = stationDay?.getJSONArray("rows") ?: gridHistory(day.actual)
+            newestGridRows(runs, now, power)
+        } else day.history())
+        .put("schedule", verified)
+        .put("events", JSONArray(events.map { event ->
+            val from = event.at?.let { published[if (it < day.end) 0 else 1] }
+            event.asStudioEvent(day, from?.saved == true)
+                .put("approximate", from?.status == "EmergencyShutdowns")
+        }))
         .put("eta", upcoming?.let { minutesUntil(it, now) } ?: JSONObject.NULL)
         .put("etaClock", upcoming?.let { localTime(Instant.ofEpochMilli(it).toString()) } ?: JSONObject.NULL)
         .put("delay", target?.takeIf { it.late }?.let { ((now - it.at) / MINUTE_MS).coerceAtLeast(1) } ?: JSONObject.NULL)
         .put("awaitingSensor", target?.awaitingSensor == true)
-        .put("stats", day.elapsedStats(today, verified, sameGroup))
+        .put("stats", day.elapsedStats(today, verified, sameGroup).apply {
+            if (stationDay != null) for (side in listOf("on","off")) {
+                getJSONObject(side).put("actual",stationDay.opt(side)).put("diff",JSONObject.NULL)
+            }
+        })
         .put("changes", studioChanges(state, date, now))
         .put("sensorTime", checkedAt(device?.optString("last_observed_at")) ?: JSONObject.NULL)
-        .put("scheduleTime", checkedAt(schedule?.optString("fetched_at") ?: timeline?.optString("schedule_checked_at")) ?: JSONObject.NULL)
+        .put("scheduleTime", checkedAt(today.optString("schedule_checked_at"))
+            ?: checkedAt(today.optString("schedule_fetched_at")) ?: JSONObject.NULL)
+}
+
+// Only an edge between two known intervals is a planned change. A gap at
+// midnight cannot promise restoration, but a later published day can stand alone.
+private fun plannedCards(
+    published: List<DashboardPublishedDay>, now: Long, power: String, suspended: Boolean
+): List<PlannedPowerEvent> {
+    val periods = (if (suspended) published.drop(1) else published).flatMap { it.intervals }
+    val upcoming = periods.zipWithNext().mapNotNull { (left, right) ->
+        if (left.end == right.start && right.start > now && left.state != right.state)
+            PlannedPowerEvent(right.state, right.start)
+        else null
+    }
+    val first = upcoming.firstOrNull() ?: PlannedPowerEvent(if (power == "on") "POWER_OFF" else "POWER_ON", null)
+    val opposite = if (first.state == "POWER_ON") "POWER_OFF" else "POWER_ON"
+    return listOf(first, upcoming.getOrNull(1) ?: PlannedPowerEvent(opposite, null))
 }
 
 private fun minutesUntil(at: Long, now: Long) = (at - now + MINUTE_MS - 1) / MINUTE_MS
 
-private fun PlannedPowerEvent.asStudioEvent(day: DashboardDay): JSONObject {
+private fun PlannedPowerEvent.asStudioEvent(day: DashboardDay, saved: Boolean): JSONObject {
     val clock = at?.let { localTime(Instant.ofEpochMilli(it).toString()) } ?: "—"
-    val sub = at?.let { "через " + dashboardDuration(minutesUntil(it, day.now) * MINUTE_MS) }.orEmpty()
+    val sub = if (saved) "Збережений графік" else at?.let {
+        "через " + dashboardDuration(minutesUntil(it, day.now) * MINUTE_MS)
+    }.orEmpty()
     return JSONObject().put("kind", studioPower(state)).put("time", clock).put("sub", sub)
+        .put("saved", saved)
         .put("label", if (state == "POWER_ON") "Відновлення" else "Вимкнення")
         .put("tomorrow", at != null && at >= day.end)
 }
@@ -90,8 +259,10 @@ private fun JSONObject.boundedTimeline(now: Long): JSONObject {
  * v17 has a fixed 24-hour clock. Leave the skipped hour empty in spring. On the autumn fold use
  * the first 03:00 until the second starts, then the second. Totals and history always use UTC spans.
  */
-private fun DashboardDay.arcs(intervals: List<ChartInterval>): JSONArray {
+internal fun civilArcs(date: LocalDate, now: Long, intervals: List<ChartInterval>): JSONArray {
     val result = JSONArray()
+    val start = date.atStartOfDay(Kyiv).toInstant().toEpochMilli()
+    val end = date.plusDays(1).atStartOfDay(Kyiv).toInstant().toEpochMilli()
     val transition = Kyiv.rules.nextTransition(Instant.ofEpochMilli(start))?.takeIf { it.instant.toEpochMilli() < end }
 
     fun arc(a: Int, b: Int, state: String) {
@@ -117,6 +288,61 @@ private fun DashboardDay.arcs(intervals: List<ChartInterval>): JSONArray {
         }
     }
     return result
+}
+
+// One row per observed state change. Unmeasured time is neither a switch nor
+// a measurement. The original ranges still drive the dial and daily totals.
+internal fun gridHistory(intervals: List<ChartInterval>): JSONArray {
+    val rows = JSONArray()
+    var state = ""
+    var start = 0L
+    var end = 0L
+    var measured = 0L
+    val gaps = mutableListOf<Pair<Long, Long>>()
+    fun clock(ms: Long) = localTime(Instant.ofEpochMilli(ms).toString())
+    fun finish() {
+        if (measured == 0L) return
+        val row = JSONObject().put("from", clock(start)).put("to", clock(end))
+            .put("s", state).put("active", false).put("endMs", end)
+            .put("min", measured / MINUTE_MS.toDouble()).put("dur", dashboardDuration(measured))
+        if (gaps.isNotEmpty()) {
+            val span = (end - start).toDouble()
+            row.put("gapDuration", dashboardDuration(end - start - measured))
+                .put("gaps", JSONArray(gaps.map { (a, b) ->
+                    JSONArray().put((a - start) / span).put((b - a) / span)
+                }))
+        }
+        rows.put(row)
+    }
+    for (period in intervals) {
+        val next = studioPower(period.state)
+        if (next == "unknown" || period.end <= period.start) continue
+        if (next != state) {
+            finish()
+            state = next
+            start = period.start
+            measured = 0L
+            gaps.clear()
+        } else if (period.start > end) {
+            gaps.add(end to period.start)
+        }
+        end = period.end
+        measured += end - period.start
+    }
+    finish()
+    return rows
+}
+
+private fun newestGridRows(runs: JSONArray, now: Long, power: String): JSONArray {
+    val newest = runs.objects().asReversed().toMutableList()
+    val last = newest.firstOrNull()
+    // /ac can arrive between 15 s clock ticks. Never mutate the cached reading
+    // or carry a live highlight across a disconnect or a switch.
+    if (last != null && last.optString("s") == power && now - last.getLong("endMs") in -15_000L..90_000L) {
+        newest[0] = JSONObject(last, last.keys().asSequence().toList().toTypedArray())
+            .put("to", "зараз").put("active", true)
+    }
+    return JSONArray(newest)
 }
 
 private fun DashboardDay.history(): JSONArray {

@@ -6,6 +6,7 @@ import {changeText} from './change-math.js';
 import {deliveryAllowed,cancelInvalidPlanned} from './notification-policy.js';
 import {actualContext} from './actual-context.js';
 import {selectedGroup} from './locations.js';
+import {gridPrimary,GRID_TTL} from './grid.js';
 let cached=null;
 const base64url=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
 export async function accessToken(env) {
@@ -38,7 +39,9 @@ export async function flushPush(env) {
     FROM push_delivery p JOIN notification_log n USING(notification_key) JOIN viewer_sessions v USING(session_hash)
     WHERE p.sent_at IS NULL AND p.next_attempt_at<=? AND (p.lease_until IS NULL OR p.lease_until<?)
     AND v.revoked_at IS NULL AND v.expires_at>? ORDER BY CASE n.category WHEN 'power' THEN 0 WHEN 'schedule' THEN CASE WHEN json_extract(n.context_json,'$.urgent')=1 THEN 1 ELSE 3 END WHEN 'planned_start' THEN 2 WHEN 'planned_end' THEN 2 ELSE 4 END,p.next_attempt_at LIMIT 30`).bind(now,now,now).all()).results;
+  const deferred = new Set();
   for(const p of pending) {
+    if (deferred.has(p.session_hash) && p.category!=='power') continue;
     const decision=(reason)=>console.info(JSON.stringify({type:'push_decision',category:p.category,reason,created_at:p.notice_created_at,revision:p.schedule_revision,attempt_at:new Date().toISOString(),attempts:p.attempts}));
     const prefs={...DEFAULT_PREFERENCES,...JSON.parse(p.preferences)};
     const powerId=p.notification_key.startsWith('power:')?p.notification_key.slice(6):null;
@@ -61,7 +64,12 @@ export async function flushPush(env) {
     const claim=await env.DB.prepare(`UPDATE push_delivery SET lease_until=?,attempts=attempts+1 WHERE notification_key=? AND session_hash=?
       AND sent_at IS NULL AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<?) RETURNING attempts`)
       .bind(lease,p.notification_key,p.session_hash,claimAt,claimAt).first();
-    if(!claim){decision('duplicate');continue;}
+    if(!claim){
+      // A concurrent dispatcher won this power alert. Leave lower-priority
+      // pushes for that dispatcher instead of overtaking it during OAuth.
+      if (p.category==='power') deferred.add(p.session_hash);
+      decision('duplicate');continue;
+    }
     try {
       const auth=await accessToken(env);
       if(event)p.actual_info=await actualContext(env,event,p.schedule_group);
@@ -72,6 +80,12 @@ export async function flushPush(env) {
       const latestPrefs={...DEFAULT_PREFERENCES,...JSON.parse(current?.preferences??'{}')};
       if(!current||current.schedule_group!==p.schedule_group||current.revoked_at||Date.parse(current.expires_at)<=Date.now()||current.push_token!==p.push_token||(p.category!=='test'&&!latestPrefs[p.category])||(event&&!latestPrefs[event.state==='POWER_ON'?'power_on':'power_off'])||(p.category==='schedule'&&JSON.parse(p.context_json??'null')?.diff&&!smartChange(JSON.parse(p.context_json).diff,latestPrefs.schedule_threshold_minutes))){await env.DB.prepare("UPDATE push_delivery SET sent_at=?,lease_until=NULL,last_error='user_disabled' WHERE notification_key=? AND session_hash=?").bind(new Date().toISOString(),p.notification_key,p.session_hash).run();continue;}
       Object.assign(prefs,latestPrefs);
+      // Account for time already spent waiting in D1 or OAuth. FCM's own
+      // retry queue must not keep an AC change alive past its evidence.
+      if(event&&gridPrimary(env)) {
+        const cutoff=Date.parse(event.observed_at)+GRID_TTL*1000;
+        p.expires_at=new Date(p.expires_at?Math.min(cutoff,Date.parse(p.expires_at)):cutoff).toISOString();
+      }
       // A restoration/revision may arrive while OAuth is in flight. Recheck before handing off to FCM.
       if(p.category.startsWith('planned')||p.category==='schedule') {
         const latest=await env.DB.prepare('SELECT canceled_at,expires_at FROM notification_log WHERE notification_key=?').bind(p.notification_key).first();

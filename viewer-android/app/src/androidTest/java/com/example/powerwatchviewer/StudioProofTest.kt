@@ -99,8 +99,27 @@ class StudioProofTest {
                 boxes:[...document.querySelectorAll('summary,h1,.eta,.dial,.battery,.instrument,.plot,.events,.row,.stats,.ch,.palettes,footer')].map(el=>{
                   const {x,y,width,height}=el.getBoundingClientRect();return [el.className||el.tagName,x,y,width,height]})})""")
             File(files,studioEval("innerWidth")+"-"+key+".json").writeText(geometry)
-            val boxes = JSONObject(geometry).getJSONArray("boxes").toString()
-            if (key=="original") originalBoxes = boxes else assertEquals(originalBoxes,boxes)
+            // The event pair now precedes the instrument. Preserve v17 component
+            // dimensions independently of the intentional vertical reordering.
+            val boxes=studioEval("""JSON.stringify(['.dial','.battery','.instrument','.plot'].map(s=>{
+                const r=document.querySelector(s).getBoundingClientRect()
+                return [s,r.x,r.width,s==='.instrument'?0:r.height]
+            }))""")
+            if (key=="original") originalBoxes = boxes else {
+                // The dial is capped at its original width. The rest of the
+                // interface now uses 14px side margins even on a wide Pixel.
+                val old=JSONArray(originalBoxes)
+                val current=JSONArray(boxes)
+                for (i in 0 until old.length()) {
+                    val src=old.getJSONArray(i)
+                    val dst=current.getJSONArray(i)
+                    assertTrue(dst.getDouble(2)>=src.getDouble(2)-1)
+                    if (i<2) assertEquals(src.getDouble(2)/src.getDouble(3),dst.getDouble(2)/dst.getDouble(3),.015)
+                }
+                assertEquals("true",studioEval("Math.abs(document.querySelector('.instrument').getBoundingClientRect().width-(innerWidth-28))<1"))
+                assertEquals("2",studioEval("document.querySelectorAll('.upcoming .ev').length"))
+                assertEquals("true",studioEval("document.querySelector('.events').getBoundingClientRect().bottom<=document.querySelector('.instrument').getBoundingClientRect().top"))
+            }
             capture("$key-top")
             studioEval("window.scrollTo(0,document.querySelector('.instrument').offsetTop-20)")
             capture("$key-chart")
@@ -126,25 +145,8 @@ class StudioProofTest {
         gesture(".scene",slide=140)
         waitStudio("scrollY === 0")
         assertEquals(1,refreshCount)
-        gesture("summary")
-        waitStudio("document.querySelector('details').open && !!document.querySelector('#load')")
-        gesture("#load",.3f,.6f)
-        waitStudio("document.querySelector('#load').value !== '420'")
-        gesture(".availability label:first-child input")
-        waitStudio("document.querySelector('.battery strong').textContent==='—'")
-        gesture(".availability label:first-child input")
-        gesture(".availability label:last-child input")
-        waitStudio("!document.querySelector('.events') && document.querySelector('.instrument')")
-        gesture(".availability label:last-child input")
-        gesture(".modes button:nth-child(2)")
-        waitStudio("document.querySelector('.app .studio').dataset.mode==='1'")
-        capture("charging")
-        gesture(".modes button:nth-child(3)")
-        waitStudio("document.querySelector('.battery').innerText.includes('Очікування')")
-        gesture(".modes button:last-child")
-        waitStudio("document.querySelector('.battery').innerText.includes('Повний заряд')")
-        gesture("summary")
-        waitStudio("!document.querySelector('details').open && !!document.querySelector('.plot')")
+        assertEquals("0",studioEval("document.querySelectorAll('.simulator,summary,#load,.modes,.availability').length"))
+        assertEquals("false",studioEval("document.body.innerText.includes('Симуляція')"))
         // Re-project the original capture time and its timeout through the production Kotlin adapter.
         val recording=file("replay.json")
         val at=Instant.parse(recording.getString("as_of"))
@@ -154,9 +156,24 @@ class StudioProofTest {
         waitStudio("document.querySelector('.battery strong').textContent.includes('45')")
         assertEquals("Немає даних",studioEval("document.querySelector('h1').innerText"))
         assertTrue(studioEval("document.querySelector('.readings').innerText").contains("218"))
-        assertEquals("2",studioEval("document.querySelector('.curve').getAttribute('d').split('M').length-1"))
+        // Reset the battery tab selected by the touch test before checking CDC gaps.
+        studioEval("document.querySelector('.tabs button:first-child').click()")
+        waitStudio("document.querySelector('.curve').getAttribute('d').split('M').length-1===2")
         assertEquals("0",studioEval("document.querySelectorAll('.forecast').length"))
+        assertEquals("0",studioEval("document.querySelectorAll('.instrument time,.sample-line,.supply').length"))
+        assertEquals("19:18:00",studioEval("document.querySelector('footer time').innerText"))
         capture("recorded")
+        val idle=projectStudioEnergy(recording,at)
+        val reading=idle.getJSONObject("current").put("battery_direction",0)
+            .put("battery_soc_pct",100).put("output_total_w",0).put("input_total_w",0)
+        compose.runOnIdle { payload.value=model.put("energy",idle).toString() }
+        compose.waitForIdle()
+        waitStudio("document.querySelector('.battery').innerText.includes('Повний заряд') && document.querySelectorAll('.readings strong').length===2")
+        reading.put("output_total_w",125)
+        compose.runOnIdle { payload.value=model.put("energy",idle).toString() }
+        compose.waitForIdle()
+        waitStudio("document.querySelector('.readings').innerText.includes('125')")
+        assertEquals(1,refreshCount)
         compose.runOnIdle { payload.value=model.put("energy",projectStudioEnergy(recording,at.plusSeconds(180))).toString() }
         compose.waitForIdle()
         waitStudio("document.querySelector('.battery strong').textContent==='—' && !document.querySelector('.instrument')")

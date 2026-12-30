@@ -1,5 +1,5 @@
 import {kyivDate,mergeIntervals} from './schedule.js';
-import {sensorState} from './notification-policy.js';
+import {activeDevices,currentSensorState} from './notification-policy.js';
 
 const clock=value=>new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value));
 function when(at,now) {
@@ -10,9 +10,9 @@ function when(at,now) {
 export async function actualContext(env,event,selection=null,now=Date.now()) {
   const on=event.state==='POWER_ON',unknown='';
   const group=selection??env.YASNO_GROUP;
-  if(await sensorState(env,group,now)!==event.state)return unknown;
-  const device=await env.DB.prepare('SELECT device_id FROM device_state LIMIT 1').first();
-  if(device?.device_id!==event.device_id)return unknown;
+  if(env.YASNO_MAPPING_VERIFIED!=='true'||group!==env.YASNO_GROUP)return unknown;
+  const devices=await activeDevices(env);
+  if(devices.length!==1||devices[0].device_id!==event.device_id||await currentSensorState(env,devices[0],now)!==event.state)return unknown;
   const meta=await env.DB.prepare('SELECT * FROM schedule_meta WHERE singleton=1').first();
   const age=now-Date.parse(meta?.fetched_at);
   if(!meta||meta.group_id!==group||meta.last_error||!Number.isFinite(age)||age<0||age>=30*60000)return unknown;

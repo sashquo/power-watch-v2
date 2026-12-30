@@ -16,6 +16,16 @@ class DaylightLogicTest {
     private fun device(now: Long,state: String="POWER_OFF")=JSONObject().put("effective_state",state).put("last_observed_at",iso(now))
     private fun day(now: Long,start: String="08:44",state: String="POWER_OFF")=JSONObject().put("date_local",date).put("start",iso(at("00:00"))).put("end",iso(at("00:00")+86400000)).put("segments",JSONArray().put(JSONObject().put("state",state).put("start",iso(at(start))).put("end",iso(now))))
 
+    @Test fun aNewEcoFlowReadingCannotBridgeAnOldOutageAcrossASignalGap() {
+        val now = at("15:40")
+        val eco = device(now).put("device_id","ecoflow-usb").put("fresh_for_s",150)
+        val stale = day(now-150001)
+        assertNotNull(currentRun(day(now-150000),eco,now))
+        assertNull(currentRun(stale,eco,now))
+        assertNull(daylightTarget(plan(now),eco,stale,now))
+        assertNotNull(currentRun(stale,device(now),now))
+    }
+
     @Test fun activePublishedWindowKeepsItsExactBoundaries() {
         val now = at("12:00")
         val published = dayWithSchedule(null, plan(now), date, now)!!

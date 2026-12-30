@@ -138,6 +138,44 @@ test('Scoped analytics finds an older day past 100 newer revisions with five dat
   assert.equal(days[0].revision,'revision-0');
   assert.equal(e.DB.queries,5);
 });
+
+test('A new Viewer receives same-group emergency references for today and tomorrow beyond 100 later revisions',async t=>{
+  const today='2026-01-08',tomorrow=nextDate(today);
+  const clock=Date.parse(kyivMinuteToUtc(today,300));
+  t.mock.timers.enable({apis:['Date'],now:clock});
+  const e=env(),group='3.1';
+  const notice=date=>({date,status:'EmergencyShutdowns',slots:[]});
+  const suspended={today:notice(today),tomorrow:notice(tomorrow)};
+  await refreshProvider(e,{[e.YASNO_GROUP]:suspended,[group]:suspended});
+  const save=async(id,selected,date,minute,status='ScheduleApplies')=>{
+    const days=[{date_local:date,status,source:'YASNO'}];
+    const slots=status!=='ScheduleApplies'?[]:[{id:selected+':'+date+':120:240',date_local:date,status,source:'YASNO',
+      start_utc:kyivMinuteToUtc(date,120),end_utc:kyivMinuteToUtc(date,240)}];
+    await e.DB.prepare('INSERT INTO group_revisions(id,group_id,content_hash,fetched_at,source,days_json,slots_json) VALUES(?,?,?,?,?,?,?)')
+      .bind(id,selected,id,kyivMinuteToUtc(today,minute),'YASNO',JSON.stringify(days),JSON.stringify(slots)).run();
+  };
+  await save('today',group,today,1);
+  await save('tomorrow',group,tomorrow,2);
+  for(let i=0;i<=101;i++)await save('unpublished-'+i,group,today,3+i,'WaitingForSchedule');
+  await save('neighbour','3.2',today,150);
+  const v=await viewer(e,group);
+  const read=async()=> (await req(e,'/v1/schedule',v.token)).json();
+  const result=await read();
+  assert.equal(result.group,group);
+  assert.deepEqual(result.slots,[]);
+  assert.deepEqual(result.reference_days.map(d=>[d.date_local,d.slots[0].id]),[
+    [today,group+':'+today+':120:240'],[tomorrow,group+':'+tomorrow+':120:240']
+  ]);
+  // NoOutages supersedes the previous published slots. A later bulletin
+  // must not resurrect obsolete times or select the neighbouring group.
+  await save('canceled',group,today,155,'NoOutages');
+  assert.deepEqual((await read()).reference_days.map(d=>d.date_local),[tomorrow]);
+  t.mock.timers.setTime(Date.parse(kyivMinuteToUtc(tomorrow,5)));
+  assert.deepEqual((await read()).reference_days.map(d=>d.date_local),[tomorrow]);
+  t.mock.timers.setTime(Date.parse(kyivMinuteToUtc(tomorrow,1440)));
+  const newViewer=await viewer(e,group);
+  assert.deepEqual((await (await req(e,'/v1/schedule',newViewer.token)).json()).reference_days,[]);
+});
 test('Changing location suppresses pending reminders only for this session',async()=>{
   const e=env(),a=await viewer(e),b=await viewer(e);await refreshProvider(e,{'37.1':plan(),'3.1':plan()});
   await e.DB.prepare("INSERT INTO notification_log(notification_key,text,created_at,category) VALUES('old','TEST',?,'planned_start')").bind(new Date().toISOString()).run();

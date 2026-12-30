@@ -11,12 +11,9 @@ fun localReminderBody(r: CachedReminder,now: Long): String = "За графік�
 fun localReminderTitle(r: CachedReminder,now: Long=System.currentTimeMillis()): String = relativeReminderTitle(r,now)
 fun freshSensor(status: JSONObject?,group: String,now: Long): String? {
     if(status?.optString("sensor_schedule_group")!=group)return null
-    val devices=status.optJSONArray("devices")?.objects()?:return null
-    if(devices.size!=1)return null
-    val d=devices.single();val state=d.optString("last_known_state")
-    if(state !in listOf("POWER_ON","POWER_OFF")||d.optString("effective_state",state)!=state)return null
-    val observed=runCatching {Instant.parse(d.getString("last_observed_at")).toEpochMilli()}.getOrNull()?:return null
-    return state.takeIf {now-observed in 0..15*60_000L}
+    val device = primaryGridDevice(status) ?: return null
+    val state = effectiveState(device, now)
+    return state.takeIf { it in listOf("POWER_ON","POWER_OFF") && device.optString("last_known_state") == it }
 }
 fun reminderAllowed(r: CachedReminder,schedule: JSONObject?,status: JSONObject?,preferences: Map<String,Boolean>,now: Long): Boolean {
     val start=r.kind=="hour-start"
@@ -26,15 +23,14 @@ fun reminderAllowed(r: CachedReminder,schedule: JSONObject?,status: JSONObject?,
     return cachedWindows(schedule,now).any {it.first==r.start&&it.second==r.end}&&schedule?.optString("group")==r.group
 }
 fun restoredDuring(status: JSONObject?,group: String,start: Long,end: Long): Boolean {
-    if(group!=BuildConfig.DEFAULT_GROUP)return false
-    val devices=status?.optJSONArray("devices")?.objects()?:return false
-    if(devices.size!=1)return false
-    val d=devices.single()
+    if (status?.optString("sensor_schedule_group",BuildConfig.DEFAULT_GROUP) != group) return false
+    val d = primaryGridDevice(status) ?: return false
     val at=runCatching {Instant.parse(d.getString("last_confirmed_restoration_at")).toEpochMilli()}.getOrNull()?:return false
     return d.optString("last_known_state",d.optString("effective_state"))=="POWER_ON"&&at in start until end
 }
 private fun cachedWindows(schedule: JSONObject?,now: Long): List<Pair<Long,Long>> {
     if(schedule==null||schedule.optString("state") !in listOf("FRESH","STALE"))return emptyList()
+    if (schedule.optString("source_error") in listOf("yasno_emergency","yasno_waiting")) return emptyList()
     val checked=runCatching {Instant.parse(schedule.getString("fetched_at")).toEpochMilli()}.getOrNull()?:return emptyList()
     if(now-checked !in 0..48*60*60_000L)return emptyList()
     val group=schedule.optString("group");if(!group.matches(Regex("[0-9]{1,2}\\.[0-9]")))return emptyList()

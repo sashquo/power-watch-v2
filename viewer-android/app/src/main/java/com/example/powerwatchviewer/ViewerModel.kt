@@ -18,6 +18,18 @@ import java.time.Instant
 import java.time.LocalDate
 import java.net.URLEncoder
 
+internal fun ViewerState.withGridStatus(next: JSONObject): ViewerState {
+    val selected = if (!next.isNull("primary_device_id")) {
+        primaryGridDevice(next)?.optString("device_id").orEmpty()
+    } else {
+        val ids = next.optJSONArray("devices")?.objects().orEmpty().mapNotNull { it.opt("device_id") as? String }
+        deviceId.takeIf { it in ids } ?: ids.firstOrNull().orEmpty()
+    }
+    // Device-specific caches are keyed by ID. Preserve the full event log across source changes.
+    return if (selected == deviceId) copy(status = next) else copy(status = next, deviceId = selected,
+        timeline = null, analytics = null, previousAnalytics = null, stability = null, stabilityError = null)
+}
+
 class ViewerModel(app: Application) : AndroidViewModel(app) {
     val repository = Repository(app)
     val locationStore = LocationStore(app)
@@ -44,19 +56,21 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     private suspend fun restore() = withContext(Dispatchers.IO) {
         val s = mutable.value
         val status = repository.cached("/v1/status")
-        val device = s.deviceId.ifEmpty { status?.optJSONArray("devices")?.objects()?.firstOrNull()?.optString("device_id") ?: "" }
-        val selected = s.copy(deviceId = device)
+        val selected = status?.let { s.withGridStatus(it) } ?: s
+        val device = selected.deviceId
         val prefs = repository.cached("/v1/viewer/preferences")
         val revisions=repository.cached("/v1/schedule/revisions?limit=20")
         val schedule=repository.cached("/v1/schedule")
         val group=repository.cached("/v1/viewer/location")?.optString("group")
             ?.takeIf {it.isNotBlank()&&it!="null"}?:schedule?.optString("group")?.takeIf {it.isNotBlank()&&it!="null"}?:s.group
         mutable.update { it.copy(status = status, deviceId = device, schedule = schedule, group = group,
-            timeline = repository.cached(timelinePath(selected)), analytics = repository.cached(analyticsPath(selected)),
+            timeline = if (device.isBlank()) null else repository.cached(timelinePath(selected)),
+            analytics = if (device.isBlank()) null else repository.cached(analyticsPath(selected)),
             events = repository.cached("/v1/events?limit=50")?.optJSONArray("events")?.objects() ?: emptyList(),
             revisions=revisions?.optJSONArray("revisions")?.objects()?:emptyList(),revisionCursor=revisions?.optString("next_cursor")?.takeIf { it!="null"&&it.isNotBlank() },
             preferences = preferenceMap(prefs),scheduleThreshold=prefs?.optJSONObject("preferences")?.optInt("schedule_threshold_minutes",10)?:10,
-            changes=repository.changeHistory(),energy=repository.cached("/v1/energy"),stability=repository.cached(stabilityPath(selected)),
+            changes=repository.changeHistory(),energy=repository.cached("/v1/energy"),
+            stability=if (device.isBlank()) null else repository.cached(stabilityPath(selected)),
             syncedAt = repository.syncTime(), offline = repository.connected) }
     }
     private fun preferenceMap(json: JSONObject?): Map<String, Boolean> {
@@ -69,9 +83,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
         mutable.update { it.copy(loading = true, error = null, connected = true) }
         try {
             val status = repository.request("/v1/status")
-            val devices = status.optJSONArray("devices")?.objects() ?: emptyList()
-            val selected = mutable.value.deviceId.takeIf { id -> devices.any { it.optString("device_id") == id } } ?: devices.firstOrNull()?.optString("device_id") ?: ""
-            mutable.update { it.copy(status = status, deviceId = selected) }
+            mutable.update { it.withGridStatus(status) }
             val schedule = RadiusSync.fetchScheduleAfterStatus(getApplication(), repository)
             val location = repository.request("/v1/viewer/location")
             val group=location.optString("group").takeIf {it!="null"&&it.isNotBlank()}?:""
@@ -83,14 +95,14 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
             RadiusSync.enqueue(getApplication())
             refreshChanges()
             val snapshot = mutable.value
-            val timeline = repository.request(timelinePath(snapshot))
+            val timeline = if (snapshot.deviceId.isBlank()) null else repository.request(timelinePath(snapshot))
             mutable.update {
                 if(it.selectedDate==snapshot.selectedDate&&it.deviceId==snapshot.deviceId&&it.group==snapshot.group)
                     it.copy(timeline=timeline)
                 else it
             }
             val prefs = repository.request("/v1/viewer/preferences")
-            val analytics = repository.request(analyticsPath(snapshot))
+            val analytics = if (snapshot.deviceId.isBlank()) null else repository.request(analyticsPath(snapshot))
             val events = repository.request("/v1/events?limit=50")
             val revisions = repository.request("/v1/schedule/revisions?limit=20")
             val at = Instant.now().toString(); repository.markSync(at)
@@ -103,7 +115,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
                 syncedAt = at, offline = false, loading = false, sessionExpires = prefs.optString("expires_at"),
                 pushStatus = when { !PushSupport.available(getApplication()) -> "Push ще не під’єднані"; !prefs.optBoolean("fcm_configured") -> "Сервер push ще не готовий"; prefs.optBoolean("push_registered") -> "Push під’єднані"; else -> "Під’єдную push…" }) }
             PushSupport.register(getApplication())
-            refreshStability()
+            if (snapshot.deviceId.isNotBlank()) refreshStability()
         } catch(e: Exception) {
             mutable.update { it.copy(loading = false, offline = true, error = errorLabel(e)) }
         } finally {withContext(Dispatchers.IO){LocalReminders.rebuild(getApplication())}}
@@ -121,7 +133,9 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
     } }
     fun selectDate(date: String) { if(date==mutable.value.selectedDate)return;mutable.update { it.copy(selectedDate = date, timeline = null) }; viewModelScope.launch { restoreTimeline(); sync() } }
     private suspend fun restoreTimeline() = withContext(Dispatchers.IO) {
-        val s=mutable.value; val cached=repository.cached(timelinePath(s));
+        val s=mutable.value
+        if (s.deviceId.isBlank()) return@withContext
+        val cached=repository.cached(timelinePath(s))
         mutable.update {
             if (it.timeline === s.timeline && it.selectedDate == s.selectedDate &&
                 it.deviceId == s.deviceId && it.group == s.group)
@@ -130,8 +144,9 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun selectDevice(id: String) {
+        if (mutable.value.status?.isNull("primary_device_id") == false) return
         settings.edit().putString("device", id).apply()
-        mutable.update { it.copy(deviceId=id,timeline=null,analytics=null,previousAnalytics=null) }; viewModelScope.launch { restoreTimeline(); sync() }
+        mutable.update { it.copy(deviceId=id,timeline=null,analytics=null,previousAnalytics=null,stability=null,stabilityError=null) }; viewModelScope.launch { restoreTimeline(); sync() }
     }
     fun refreshComparison() {
         val snapshot=mutable.value

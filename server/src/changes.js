@@ -5,6 +5,8 @@ import {kyivDate} from './schedule.js';
 import {validDate,dayBounds,nextDate,loadRange,loadTimeline} from './analytics.js';
 import {comparePlan} from './comparison.js';
 import {groupRevisionsForRange} from './locations.js';
+import {activeDevices} from './notification-policy.js';
+import {gridPrimary, GRID_ID} from './grid.js';
 const iso=()=>new Date().toISOString();
 const parsed=row=>({days:JSON.parse(row.days_json),slots:JSON.parse(row.slots_json)});
 const groupFor=env=>env.SCHEDULE_CONTEXT?.group??(env.YASNO_MAPPING_VERIFIED==='true'?env.YASNO_GROUP:null);
@@ -98,9 +100,9 @@ export async function stability(env,url,threshold=10) {
   for(const event of events.results){const diff=JSON.parse(event.diff_json),meaningful=diff.some(d=>d.changes.some(c=>substantive(c,threshold))),row=trend.get(kyivDate(event.detected_at));if(row){row.updates++;if(meaningful)row.meaningful_changes++;const numbers=diff.map(d=>d.delta_minutes).filter(x=>x!==null);if(numbers.length)row.delta_minutes=(row.delta_minutes??0)+numbers.reduce((a,b)=>a+b,0);}
     if(meaningful&&event.detected_at>=cut24)meaningful24++;if(meaningful&&event.detected_at>=cut7)meaningful7++;
   }
-  const device=url.searchParams.get('device_id')??'';let comparison=null;
+  const device=url.searchParams.get('device_id')??(gridPrimary(env)?GRID_ID:'');let comparison=null;
   if(device&&!/^[a-zA-Z0-9_-]{1,64}$/.test(device))throw new Error('invalid_device');
-  const devices=device?(await env.DB.prepare('SELECT device_id FROM device_state LIMIT 2').all()).results:[];
+  const devices=device?await activeDevices(env):[];
   const mapped=!!device&&env.YASNO_MAPPING_VERIFIED==='true'&&group===env.YASNO_GROUP&&devices.length===1&&devices[0].device_id===device;
   if(mapped){const snapshot=await loadRange(env,range.from,range.to,device);let comparable=0,deviating=0,unknown=0,outside=0,measured=0;const segments=[],plans=[],known=[];
     for(let date=range.from;date<=range.to;date=nextDate(date)){const day=await loadTimeline(env,date,device,now,snapshot);unknown+=day.unknown_minutes??0;

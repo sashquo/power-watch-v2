@@ -1,3 +1,4 @@
+import {gridPrimary,GRID_ID} from './grid.js';
 import {boundedText} from './body.js';
 import {inserts} from './sql.js';
 import {cancelRestoredReminders} from './restoration.js';
@@ -14,9 +15,17 @@ function validateEvent(event) {
   return (event.state==='POWER_ON')===(event.plugged!==0);
 }
 export async function receiveEvents(request,env) {
+  if (gridPrimary(env)) return json({error:'sensor_retired'},410);
   let body;try{body=JSON.parse(await boundedText(request,65536));}catch(e){return json({error:e.message==='payload_too_large'?'payload_too_large':'invalid_json'},e.message==='payload_too_large'?413:400);}
-  if(!Array.isArray(body?.events)||body.events.length<1||body.events.length>50||!body.events.every(validateEvent))return json({error:'invalid_events'},422);
+  if(!Array.isArray(body?.events)||body.events.length<1||body.events.length>50||!body.events.every(e=>validateEvent(e)&&e.device_id!==GRID_ID))return json({error:'invalid_events'},422);
   const batch=body.events.map(e=>({...e,observed_at:new Date(e.observed_at).toISOString()})).sort((a,b)=>a.observed_at.localeCompare(b.observed_at)||a.event_id.localeCompare(b.event_id));
+  await persistEvents(batch,env);
+  return json({accepted:body.events.length});
+}
+
+// Trusted in-process producers share the same idempotent event and push transaction.
+// UNKNOWN advances the cursor without inventing an ON/OFF event.
+export async function persistEvents(batch, env, now=Date.now()) {
   const ids=[...new Set(batch.map(e=>e.event_id))],devices=[...new Set(batch.map(e=>e.device_id))];
   const [existing,states]=await Promise.all([
     env.DB.prepare(`SELECT event_id FROM events WHERE event_id IN (${ids.map(()=>'?')})`).bind(...ids).all(),
@@ -24,18 +33,23 @@ export async function receiveEvents(request,env) {
   ]);
   const seen=new Set(existing.results.map(e=>e.event_id)),initial=new Map(states.results.map(d=>[d.device_id,d]));
   const current=new Map(initial),changed=new Map(),events=[],notices=[];
-  const now=Date.now(),received=new Date(now).toISOString(),expires=new Date(now+5*60_000).toISOString();
+  const received=new Date(now).toISOString(),expires=new Date(now+5*60_000).toISOString();
   const notice=(key,text,category,device)=>notices.push([key,text,received,category,expires,device,initial.get(device)?.last_observed_at??null]);
   for(const e of batch) {
     if(seen.has(e.event_id))continue;seen.add(e.event_id);
-    events.push([e.event_id,e.device_id,e.kind,e.state,e.observed_at,received,e.battery_percent,e.plugged]);
     const previous=current.get(e.device_id),time=Date.parse(e.observed_at);
+    if (e.device_id===GRID_ID) {
+      if (previous && e.observed_at<=previous.last_observed_at) continue;
+      const continuous=previous && previous.last_known_state!=='UNKNOWN' && time-Date.parse(previous.last_observed_at)<=90_000;
+      e.kind=!continuous?'startup':previous.last_known_state===e.state?'heartbeat':'transition';
+    }
+    if (e.state!=='UNKNOWN') events.push([e.event_id,e.device_id,e.kind,e.state,e.observed_at,received,e.battery_percent,e.plugged]);
     if(previous&&time<Date.parse(previous.last_observed_at))continue;
     const fresh=now-time<=15*60_000;
     const next={device_id:e.device_id,last_known_state:e.state,last_observed_at:e.observed_at,last_received_at:received,stale_notified:fresh?0:(previous?.stale_notified??0)};
     current.set(e.device_id,next);changed.set(e.device_id,next);
 
-    if(e.kind==='transition'&&previous&&previous.last_known_state!==e.state&&time>Date.parse(previous.last_observed_at)&&time<=now&&now-time<5*60_000&&time-Date.parse(previous.last_observed_at)<15*60_000) {
+    if(e.state!=='UNKNOWN'&&e.kind==='transition'&&previous&&previous.last_known_state!==e.state&&time>Date.parse(previous.last_observed_at)&&time<=now&&now-time<5*60_000&&time-Date.parse(previous.last_observed_at)<15*60_000) {
       notice(`power:${e.event_id}`,powerText(e.state),'power',e.device_id);
     }
   }
@@ -59,5 +73,4 @@ export async function receiveEvents(request,env) {
   if(writes.length)await env.DB.batch(writes);
   if([...changed.values()].some(d=>d.last_known_state==='POWER_ON'))await cancelRestoredReminders(env);
   if(changed.size)await cancelInvalidPlanned(env);
-  return json({accepted:body.events.length});
 }

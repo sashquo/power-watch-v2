@@ -1,5 +1,5 @@
-// One HTTPS request to the dedicated Power Watch Worker. No server, shell,
-// proxy, redirects, cookies, runtime URL selection, or credential logging.
+// Outbound requests to the dedicated Power Watch Worker. No listener, proxy,
+// redirects, cookies, runtime URL selection or credential logging.
 package main
 
 import (
@@ -15,7 +15,8 @@ import (
 	"time"
 )
 
-const endpoint = "https://power-watch-ecoflow-relay.power-watch-worker.workers.dev/internal/ecoflow/relay"
+const relayBase = "https://power-watch-ecoflow-relay.power-watch-worker.workers.dev/internal/ecoflow/"
+const endpoint = relayBase + "relay"
 const headerPath = "/jffs/power-watch/relay.header"
 const caPath = "/etc/ssl/certs/ca-certificates.crt"
 
@@ -24,13 +25,15 @@ type acknowledgement struct {
 	Inserted *int `json:"inserted"`
 }
 
+var validHeader = regexp.MustCompile("^Authorization: Bearer [a-zA-Z0-9_-]{32,128}$")
+
 func submit(client *http.Client, header, body []byte, target string, writer io.Writer) int {
 	var envelope struct {
 		SourceID string            `json:"source_id"`
 		Samples  []json.RawMessage `json:"samples"`
 	}
 	auth := bytes.TrimSpace(header)
-	if len(body) > 32768 || !regexp.MustCompile("^Authorization: Bearer [a-zA-Z0-9_-]{32,128}$").Match(auth) ||
+	if len(body) > 32768 || !validHeader.Match(auth) ||
 		json.Unmarshal(body, &envelope) != nil || envelope.SourceID != "home-ups" || len(envelope.Samples) < 1 || len(envelope.Samples) > 4 {
 		return 0
 	}
@@ -68,7 +71,8 @@ func newClient(roots *x509.CertPool) *http.Client {
 }
 
 func deliver() int {
-	if len(os.Args) != 1 {
+	live := len(os.Args) == 2 && os.Args[1] == "live"
+	if len(os.Args) != 1 && !live {
 		return 0
 	}
 	st, err := os.Lstat(headerPath)
@@ -83,6 +87,9 @@ func deliver() int {
 	roots := x509.NewCertPool()
 	if err != nil || !roots.AppendCertsFromPEM(ca) {
 		return 0
+	}
+	if live {
+		return runLive(newClient(roots), bytes.TrimSpace(header))
 	}
 	payload, err := io.ReadAll(io.LimitReader(os.Stdin, 32769))
 	if err != nil {

@@ -1,3 +1,4 @@
+import {putLive} from './ecoflow-studio.js';
 import {boundedText} from './body.js';
 import {selectedGroup, defaultGroup, matchesScheduleGroup} from './locations.js';
 import {kyivDate, mergeIntervals} from './schedule.js';
@@ -420,7 +421,30 @@ async function readViewer(request, env, respond, route) {
     statistics: combineEcoFlowHourlyAnalytics(hours, wholeHours)});
 }
 
+async function handleLive(request, env, respond) {
+  if (!collectorAllowed(request,env,true)) return respond({error:'unauthorized'},401);
+  if (!isEnabled(env) || !isRelay(env) || !relayConfigured(env) || env.ECOFLOW_LIVE_ENABLED!=='true')
+    return respond({error:'not_found'},404);
+  if (request.method!=='POST') return respond({error:'method_not_allowed'},405);
+  const now = Date.now();
+  let sample;
+  try {
+    const body = JSON.parse(await boundedText(request,8192));
+    if (body?.source_id!==env.ECOFLOW_RELAY_SOURCE_ID || Object.keys(body).some(k=>!['source_id','sample'].includes(k)))
+      throw new InputError('invalid_source');
+    if (Object.hasOwn(body,'sample')) {
+      sample = relaySample(body.sample, now, utc, 8192);
+      if (now-Date.parse(sample.observedAt)>5000 || sample.payload.extra?.usb?.version!==1)
+        throw new InputError('invalid_live_sample');
+    }
+  } catch (e) {
+    return respond({error:'invalid_live_sample'}, e.message==='payload_too_large'?413:400);
+  }
+  return respond(await putLive(env.DB,sample,now));
+}
+
 export async function ecoFlowRoute(request, env, respond, path) {
+  if (path === '/internal/ecoflow/live') return handleLive(request,env,respond);
   if (path === COLLECTOR_INGEST || path === COLLECTOR_CREDENTIALS || path === RELAY_PATH) {
     return handleCollector(request, env, respond, path);
   }

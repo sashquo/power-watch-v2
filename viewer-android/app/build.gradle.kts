@@ -5,7 +5,7 @@ val studioSandbox = providers.gradleProperty("studioSandbox").isPresent
 if (!studioSandbox && file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
 android { namespace = "com.example.powerwatchviewer"; compileSdk = 35
  defaultConfig {
-   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 32; versionName = "1.4.9"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 34; versionName = "1.5.1"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
    if (studioSandbox) applicationId = "com.example.powerwatchviewer.studiotest"
    val location = Properties().apply { rootProject.file("private-location.properties").takeIf { it.exists() }?.takeUnless { studioSandbox }?.inputStream()?.use { load(InputStreamReader(it, Charsets.UTF_8)) } }
    fun literal(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""

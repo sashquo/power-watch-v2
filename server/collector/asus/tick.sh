@@ -13,6 +13,12 @@ if ! mkdir "$ram" 2>/dev/null; then
     [ ! -L "$ram" ] && [ "$(ls -ldn "$ram" | awk '{print $1,$3}')" = "drwx------ 0" ] || exit 4
 fi
 cd "$ram"
+if [ "${1:-}" = read-live ]; then
+    [ -f "$home/live.enabled" ] || exit 1
+    exec 8>usb.lock
+    flock -n 8 || exit 1
+    exec "$home/reader"
+fi
 exec 9>run.lock
 flock -n 9 || exit 0
 [ -f "$home/enabled" ] || exit 0
@@ -40,7 +46,14 @@ trim() {
 }
 # Never label loss of USB communications as loss of utility power.
 stamp=$(date -u -d "@$now" +%FT%TZ)
-if data=$("$home/reader") && [ -n "$data" ]; then
+# A scheduled sample takes priority over ephemeral samples. Keep this lock
+# only for the USB read, never while waiting for the remote Worker.
+read_minute() (
+    exec 8>usb.lock
+    flock 8 || exit 1
+    exec "$home/reader"
+)
+if data=$(read_minute) && [ -n "$data" ]; then
     outcome=sample
     rm -f misses
 else
@@ -105,6 +118,19 @@ send() {
 }
 if [ -f "pending/$now.json" ]; then
     send "pending/$now.json" || exit 1
+    # BusyBox crond can still consider a job which exits at :57 busy when
+    # matching jobs at :00. Return as soon as the ordinary queue work ends.
+    # The live process has its own lock, closed cron I/O and minute deadline.
+    if [ "$outcome" = sample ] && [ -f "$home/live.enabled" ]; then
+        (
+            trap '' HUP
+            exec 9>&-
+            exec 8>live.lock
+            flock -n 8 || exit 0
+            export PW_MINUTE_START="$now"
+            exec "$home/upload" live
+        ) </dev/null >/dev/null 2>&1 &
+    fi
 fi
 set --
 for file in pending/*.json; do
