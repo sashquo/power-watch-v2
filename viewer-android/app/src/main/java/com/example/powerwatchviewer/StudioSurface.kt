@@ -23,7 +23,7 @@ import java.io.ByteArrayInputStream
 
 private const val ORIGIN = "https://appassets.androidplatform.net/v17/"
 private val assetName = Regex("[a-z0-9-]+[.](html|js|css|svg|woff2)")
-private val action = Regex("plan|radius|palette/[0-4]|sensor/[0-9]{1,15}|change/[a-zA-Z0-9-]{1,80}")
+private val action = Regex("radius|palette/[0-4]|sensor/[0-9]{1,15}|change/[a-zA-Z0-9-]{1,80}")
 
 /** Local assets only. No JS interface, network, arbitrary URLs or session cookies. */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")

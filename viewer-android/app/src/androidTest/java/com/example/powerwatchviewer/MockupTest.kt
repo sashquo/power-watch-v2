@@ -64,7 +64,7 @@ class MockupTest {
         val row = ".sensor-readings .row:last-child"
         revealStudio(row)
         assertTrue(studioEval("document.querySelector('$row').getBoundingClientRect().height").toDouble() >= 48)
-        studioCount(".dial[role=button]", 1)
+        studioCount(".dial[role=button]", 0)
         assertEquals("Відновлення", studioText(".ev .k"))
         studioCapture("v17-narrow-detail")
         assertEquals("true", studioEval("document.querySelector('.chg').scrollWidth<=document.querySelector('.chg').clientWidth+1"))

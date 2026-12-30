@@ -148,4 +148,179 @@ class StudioEnergyTest {
         doc.put("periods",JSONArray("[[0,100,false],[30,70,true]]"))
         assertTrue(projectAcDay(doc,instant)==null)
     }
+
+    @Test fun pendingRefreshKeepsOtherChannelsAndLatestDataUntilTheirOwnDeadlines() {
+        val feed = StudioReadings()
+        feed.accept("", response(sample(60)), now)
+        feed.accept("/live", response(sample(1).put("output_total_w", 319)).put("fresh_for_s", 5), now)
+        val shown = feed.snapshot(now)
+        assertTrue(shown === feed.snapshot(now.plusSeconds(1)))
+        feed.accept("", JSONObject(), now.plusSeconds(2))
+        assertTrue(shown === feed.snapshot(now.plusSeconds(2)))
+        feed.accept("", response(sample(30)), now.plusSeconds(3))
+        assertEquals(319, feed.snapshot(now.plusSeconds(4)).getJSONObject("current").getInt("output_total_w"))
+        assertTrue(feed.snapshot(now.plusSeconds(5)).isNull("current"))
+        assertEquals(1, feed.snapshot(now.plusSeconds(5)).getJSONArray("items").length())
+    }
+
+    @Test fun confirmedEmptyLiveCannotResurrectAnOlderMinuteAndNewObservationRestores() {
+        val feed = StudioReadings()
+        feed.accept("", response(sample(45)), now)
+        val empty = response().put("fresh", false).put("fresh_for_s", 5)
+        feed.accept("/live", empty, now)
+        assertTrue(feed.snapshot(now).getBoolean("fresh"))
+        feed.accept("/live", response(sample(1)).put("fresh_for_s", 5), now)
+        feed.accept("/live", empty, now)
+        assertTrue(feed.snapshot(now).isNull("current"))
+        feed.accept("", response(sample(0)), now)
+        assertTrue(feed.snapshot(now).getBoolean("fresh"))
+        feed.accept("/live", response(sample(0).put("online", false).put("observed_at", now.plusSeconds(1).toString()))
+            .put("as_of", now.plusSeconds(1).toString()).put("fresh_for_s", 5), now.plusSeconds(1))
+        assertTrue(feed.snapshot(now.plusSeconds(1)).isNull("current"))
+        feed.clear()
+        assertEquals(0, feed.snapshot(now.plusSeconds(1)).getJSONArray("items").length())
+    }
+
+    @Test fun newestMinuteBridgesLivePauseWithoutReusingOldMeasurements() {
+        val feed = StudioReadings()
+        feed.accept("/live", response(sample(4)).put("fresh_for_s", 5), now)
+        feed.accept("", response(sample(0).put("output_total_w", 224)), now)
+        assertEquals(224, feed.snapshot(now.plusSeconds(3)).getJSONObject("current").getInt("output_total_w"))
+        feed.accept("", response(sample(60)).put("as_of", now.minusSeconds(30).toString()), now)
+        assertEquals(224, feed.snapshot(now.plusSeconds(3)).getJSONObject("current").getInt("output_total_w"))
+        feed.accept("", response().put("fresh",false), now)
+        assertTrue(feed.snapshot(now.plusSeconds(3)).isNull("current"))
+    }
+
+    @Test fun fallingLiveWattsKeepTheSameMinutePeakWithoutChangingCurrentOrHistory() {
+        val feed = StudioReadings()
+        val high = response(sample(2).put("output_total_w", 233)).put("fresh_for_s", 5)
+        val low = response(sample(1).put("input_total_w", 81.5)).put("fresh_for_s", 5)
+        val original = low.toString()
+        feed.accept("/live", high, now)
+        val first = feed.snapshot(now)
+        feed.accept("/live", low, now)
+        val second = feed.snapshot(now)
+        assertEquals(233, second.getInt("peakOutputW"))
+        assertEquals(81.5, second.getDouble("peakInputW"), 0.0)
+        assertEquals(218, second.getJSONObject("current").getInt("output_total_w"))
+        assertEquals(0, second.getJSONArray("items").length())
+        assertEquals(0, first.getInt("peakInputW"))
+        assertEquals(original, low.toString())
+        assertFalse(second.toString().contains("private"))
+        assertTrue(second === feed.snapshot(now.plusSeconds(1)))
+    }
+
+    @Test fun currentMinuteContributesEvenWhenLiveAlreadySupersedesIt() {
+        val feed = StudioReadings()
+        feed.accept("/live", response(sample(1)).put("fresh_for_s", 5), now)
+        feed.accept("", response(sample(90).put("output_total_w", 999),
+            sample(20).put("output_total_w", 301).put("input_total_w", 140)), now)
+        val result = feed.snapshot(now)
+        assertTrue(result.getBoolean("rapid"))
+        assertEquals(218, result.getJSONObject("current").getInt("output_total_w"))
+        assertEquals(301, result.getInt("peakOutputW"))
+        assertEquals(140, result.getInt("peakInputW"))
+        assertEquals(999, result.getJSONArray("items").getJSONObject(0).getInt("output_total_w"))
+    }
+
+    @Test fun peaksDropOnlyWhenTheirMeasuredMinuteLeavesTheHalfHourAxis() {
+        val feed = StudioReadings()
+        fun add(at: Instant, output: Int): JSONObject {
+            val row = sample().put("observed_at", at.toString()).put("output_total_w", output)
+            feed.accept("/live", response(row).put("as_of", at.toString()).put("fresh_for_s", 5), at)
+            return feed.snapshot(at)
+        }
+        val start = now.minusSeconds(30)
+        add(start, 700)
+        add(start.plusSeconds(60), 400)
+        assertEquals(700, add(start.plusSeconds(30 * 60L + 59), 233).getInt("peakOutputW"))
+        assertEquals(400, add(start.plusSeconds(31 * 60L), 218).getInt("peakOutputW"))
+        assertEquals(233, add(start.plusSeconds(32 * 60L), 100).getInt("peakOutputW"))
+        assertEquals(0, add(start.plusSeconds(64 * 60L), 0).getInt("peakOutputW"))
+    }
+
+    @Test fun invalidOrAbsentReadingsCannotCreatePeaksOrFillMissingWatts() {
+        val feed = StudioReadings()
+        fun high(age: Long) = sample(age).put("input_total_w", 999).put("output_total_w", 999)
+        feed.accept("/live", response(high(8)), now)
+        feed.accept("/live", response(high(7)).put("fresh_for_s", 5), now)
+        feed.accept("", response(high(6)).put("fresh", false), now)
+        feed.accept("/live", response(high(5).put("online", false)).put("fresh_for_s", 5), now)
+        feed.accept("/live", response(high(4).put("cdc_ok", false)).put("fresh_for_s", 5), now)
+        feed.accept("/live", response(sample(3).put("input_total_w", -1).put("output_total_w", 100_001))
+            .put("fresh_for_s", 5), now)
+        val unknown = feed.snapshot(now)
+        assertTrue(unknown.isNull("peakInputW"))
+        assertTrue(unknown.isNull("peakOutputW"))
+        feed.accept("/live", response(sample(2).put("output_total_w", "218")).put("fresh_for_s", 5), now)
+        assertEquals(0, feed.snapshot(now).getInt("peakInputW"))
+        assertTrue(feed.snapshot(now).isNull("peakOutputW"))
+        feed.accept("/live", response(sample(1).put("input_total_w", JSONObject.NULL)).put("fresh_for_s", 5), now)
+        val partial = feed.snapshot(now)
+        assertTrue(partial.getJSONObject("current").isNull("input_total_w"))
+        assertEquals(0, partial.getInt("peakInputW"))
+        assertEquals(218, partial.getInt("peakOutputW"))
+    }
+
+    @Test fun expiryHidesPeaksAndRevocationForgetsThemAcrossGrants() {
+        val feed = StudioReadings()
+        feed.accept("", response(sample(30)), now)
+        feed.accept("/live", response(sample(1).put("output_total_w", 401).put("input_total_w", 99))
+            .put("fresh_for_s", 5), now)
+        val expired = feed.snapshot(now.plusSeconds(5))
+        assertTrue(expired.isNull("current"))
+        assertTrue(expired.isNull("peakInputW"))
+        assertTrue(expired.isNull("peakOutputW"))
+        val resumed = response(sample(-6)).put("as_of", now.plusSeconds(6).toString()).put("fresh_for_s", 5)
+        feed.accept("/live", resumed, now.plusSeconds(6))
+        assertEquals(401, feed.snapshot(now.plusSeconds(6)).getInt("peakOutputW"))
+        val cleared = feed.clear()
+        assertTrue(cleared.isNull("peakOutputW"))
+        assertTrue(cleared.isNull("peakInputW"))
+        feed.accept("/live", resumed, now.plusSeconds(6))
+        assertEquals(218, feed.snapshot(now.plusSeconds(6)).getInt("peakOutputW"))
+        assertEquals(0, feed.snapshot(now.plusSeconds(6)).getInt("peakInputW"))
+    }
+
+    @Test fun phoneClockSkewIsAccountedForOnceAndRetriesDoNotRenewFreshness() {
+        val feed = StudioReadings()
+        val phone = now.plusMillis(1200)
+        val live = response(sample(4)).put("fresh_for_s", 5)
+        feed.accept("/live", live, phone, 100)
+        val visible = feed.snapshot(phone)
+        assertTrue(visible.getBoolean("fresh"))
+        assertEquals(false, studioAcInput(visible, phone.toEpochMilli()))
+        feed.accept("/live", live, phone.plusMillis(1100), 100)
+        assertTrue(feed.snapshot(phone.plusMillis(1100)).isNull("current"))
+    }
+
+    @Test fun slowFirstResponseAllowsLaterCalibrationButReplayCannotReviveAnExpiredSample() {
+        val feed = StudioReadings()
+        val phone = now.plusMillis(1200)
+        val slow = response(sample(4)).put("fresh_for_s", 5)
+        feed.accept("/live", slow, phone, 1500)
+        assertTrue(feed.snapshot(phone).isNull("current"))
+        feed.accept("/live", slow, phone.plusMillis(200), 100)
+        assertTrue(feed.snapshot(phone.plusMillis(200)).isNull("current"))
+        val next = response(sample(3)).put("as_of", now.plusSeconds(1).toString()).put("fresh_for_s", 5)
+        feed.accept("/live", next, phone.plusSeconds(1), 100)
+        val visible = feed.snapshot(phone.plusSeconds(1))
+        assertEquals(-1150L, visible.getLong("clockOffsetMs"))
+        assertTrue(visible.getBoolean("fresh"))
+        assertTrue(feed.snapshot(phone.plusMillis(1950)).getBoolean("fresh"))
+        assertTrue(feed.snapshot(phone.plusMillis(1951)).isNull("current"))
+    }
+
+    @Test fun historyPollsAlignToUploadsWithoutBurstsOrCumulativeDrift() {
+        fun at(ms: Long) = JSONObject().put("as_of", Instant.ofEpochMilli(ms).toString())
+        assertEquals(11_300L, studioRefreshDelay(at(50_000L)))
+        assertEquals(5_000L, studioRefreshDelay(at(56_300L)))
+        assertEquals(5_000L, studioRefreshDelay(at(59_000L)))
+        assertEquals(5_000L, studioRefreshDelay(at(59_999L)))
+        assertEquals(61_300L, studioRefreshDelay(at(60_000L)))
+        assertEquals(59_800L, studioRefreshDelay(at(61_500L)))
+        assertEquals(60_400L, studioRefreshDelay(at(60_900L)))
+        assertEquals(15_000L, studioRefreshDelay(null))
+    }
 }

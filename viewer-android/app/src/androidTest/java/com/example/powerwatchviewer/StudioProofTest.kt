@@ -1,9 +1,6 @@
 package com.example.powerwatchviewer
 
 import android.graphics.Bitmap
-import android.os.SystemClock
-import android.view.InputDevice
-import android.view.MotionEvent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -42,27 +39,6 @@ class StudioProofTest {
         File(files,"$width-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG,100,it) }
         image.recycle()
         screen.recycle()
-    }
-
-    private fun gesture(selector: String, x1: Float=.5f, x2: Float=x1, slide: Int=0) {
-        val box=JSONArray(studioEval("(()=>{const b=document.querySelector('$selector').getBoundingClientRect();return [b.x,b.y,b.width,b.height,devicePixelRatio]})()"))
-        val origin = IntArray(2)
-        inst.runOnMainSync { studioView()!!.getLocationOnScreen(origin) }
-        val scale=box.getDouble(4).toFloat()
-        val time=SystemClock.uptimeMillis()
-        val steps = if(slide==0 && x1==x2) 1 else 16
-        for(i in 0..steps) {
-            val action=when(i){0->MotionEvent.ACTION_DOWN;steps->MotionEvent.ACTION_UP;else->MotionEvent.ACTION_MOVE}
-            val p=i.toFloat()/steps
-            val x=origin[0]+(box.getDouble(0)+box.getDouble(2)*(x1+p*(x2-x1))).toFloat()*scale
-            val y=origin[1]+(box.getDouble(1)+box.getDouble(3)*.5+p*slide).toFloat()*scale
-            val e=MotionEvent.obtain(time,SystemClock.uptimeMillis(),action,x,y,0)
-            e.source=InputDevice.SOURCE_TOUCHSCREEN
-            check(inst.uiAutomation.injectInputEvent(e,true))
-            e.recycle()
-            Thread.sleep(14)
-        }
-        Thread.sleep(360)
     }
 
     @Test fun compareSourceAndViewer() {
@@ -128,21 +104,21 @@ class StudioProofTest {
             studioEval("window.scrollTo(0,0)")
         }
         // Real motion events, not DOM click() calls.
-        gesture(".scene")
-        assertEquals("plan",lastAction)
-        gesture(".scene",slide=-220)
+        studioGesture(".scene")
+        assertEquals("",lastAction)
+        studioGesture(".scene",slide=-220)
         waitStudio("scrollY > 0")
         studioEval("document.querySelector('.instrument').scrollIntoView()")
         Thread.sleep(400)
-        gesture(".tabs button:last-child")
+        studioGesture(".tabs button:last-child")
         waitStudio("document.querySelector('.tabs button:last-child').getAttribute('aria-pressed')==='true'")
-        gesture(".plot input",.2f,.78f)
-        waitStudio("!!document.querySelector('.chartHead output')")
+        studioGesture(".plot",.2f,.78f)
+        assertEquals("0", studioEval("document.querySelectorAll('.plot input,.chartHead output,.plot .point').length"))
         capture("touch")
         studioEval("window.scrollTo(0,0)")
         waitStudio("scrollY === 0")
         Thread.sleep(450)
-        gesture(".scene",slide=140)
+        studioGesture(".scene",slide=140)
         waitStudio("scrollY === 0")
         assertEquals(1,refreshCount)
         assertEquals("0",studioEval("document.querySelectorAll('.simulator,summary,#load,.modes,.availability').length"))
@@ -180,7 +156,7 @@ class StudioProofTest {
         capture("stale")
         studioEval("document.querySelector('footer').scrollIntoView()")
         Thread.sleep(400)
-        gesture("footer")
+        studioGesture("footer")
         assertEquals("radius",lastAction)
     }
 }

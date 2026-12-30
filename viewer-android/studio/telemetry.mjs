@@ -24,6 +24,27 @@ export function liveMode(energy) {
   return {mode, telemetry, soc, load:sample?.output_total_w ?? null, sample};
 }
 
+// Position the estimate on the same Kyiv civil clock as the schedule. Add
+// elapsed minutes before converting to local time so DST changes are respected.
+export function batteryEnd(energy) {
+  const sample = energy?.fresh === true ? energy.current : null;
+  if (!sample?.online || !sample.hid_ok || sample.battery_direction !== 1) return null;
+  const minutes = sample.discharge_remaining_min;
+  const at = Date.parse(sample.observed_at);
+  if (!Number.isFinite(at) || !Number.isInteger(minutes) || minutes <= 0 || minutes > 10080) return null;
+  const time = minuteClock.format(at + minutes * 60000);
+  if (!/^\d\d:\d\d$/.test(time)) return null;
+  const [h,m] = time.split(':').map(Number);
+  return {time, angle:(60*h+m)/4};
+}
+
+export function energyDuration(minutes) {
+  if (!Number.isInteger(minutes) || minutes < 0) return '—';
+  if (!minutes) return 'менше 1 хв';
+  if (minutes < 60) return minutes+' хв';
+  return Math.floor(minutes/60)+' год '+String(minutes%60).padStart(2,'0')+' хв';
+}
+
 export const liquidMode = mode => mode === 0 || mode === 1 ? mode : 2;
 export const maxPower = 3000;
 
@@ -55,7 +76,8 @@ export function minuteSeries(items, charging) {
     if (Number.isFinite(minute)) rows.set(minute,item);
   }
   if (!rows.size) return [];
-  const end = Math.max(...rows.keys()), start = Math.max(end-60, Math.min(...rows.keys()));
+  // Include both endpoints of the half-hour axis, preserving gaps on it.
+  const end = Math.max(...rows.keys()), start = Math.max(end-30, Math.min(...rows.keys()));
   return Array.from({length:end-start+1},(_,i)=>{
     const minute = start+i, item = rows.get(minute);
     return {
@@ -67,7 +89,7 @@ export function minuteSeries(items, charging) {
 }
 
 // Split fills as well as lines, keeping the v17 monotone cubic curve within each measured run.
-export function chartGeometry(values, battery, maxPower) {
+export function chartGeometry(values, battery, maxPower, observedPeak) {
   const valid=values.filter(Number.isFinite), n=values.length-1;
   const max=valid.length?Math.max(...valid):0, min=valid.length?Math.min(...valid):0;
   const step=battery?5:max-min>500?100:50;
@@ -96,8 +118,11 @@ export function chartGeometry(values, battery, maxPower) {
     }
   }
   const average=valid.length?Math.round(valid.reduce((a,b)=>a+b)/valid.length):null;
-  return {points, line:paths.join(' '), area:areas.join(' '), dots, bottom, top,
-    average, peak:valid.length?max:null};
+  // Live readings may share a minute. The curve ends at the latest value,
+  // while the peak includes higher readings already seen in that window.
+  const peak = !battery && Number.isFinite(observedPeak)
+    ? Math.max(max, observedPeak) : valid.length ? max : null;
+  return {points, line:paths.join(' '), area:areas.join(' '), dots, bottom, top, average, peak};
 }
 
 // The dial follows the selected source. Never replace Sensor history with

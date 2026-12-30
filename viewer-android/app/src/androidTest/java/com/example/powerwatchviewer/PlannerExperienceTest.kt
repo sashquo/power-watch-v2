@@ -25,16 +25,24 @@ class PlannerExperienceTest {
         revealStudio(".eta")
     }
 
-    @Test fun dialOpensTheTwoPublishedDaysWithoutAnOldDayDetailsAction() {
+    @Test fun tapsKeepBothPublishedDaysInlineWithoutOpeningASheet() {
         compose.showStudio(scenario(), width = 360)
         studioExcludes("Найближчі години", "Деталі дня")
-        studioCount(".dial[role=button]", 1)
-        tapStudio(".dial")
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Сьогодні").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Завтра").assertExists()
-        compose.onNodeWithContentDescription("15:00–17:00").assertExists()
-        compose.onNodeWithContentDescription("01:00–03:00").assertExists()
-        compose.onNodeWithText("Деталі дня").assertDoesNotExist()
+        studioCount(".dial[role=button],.upcoming[role=button],.upcoming [role=button]", 0)
+        studioCount(".plan-day", 2)
+        for (selector in listOf(".dial",".ev:first-child",".ev:last-child",".plan-day")) {
+            revealStudio(selector)
+            studioGesture(selector)
+            compose.waitForIdle()
+            compose.onNodeWithText("Сьогодні").assertDoesNotExist()
+            compose.onNodeWithText("Завтра").assertDoesNotExist()
+        }
+        assertTrue(studioText(".plan-day").contains("15:00–17:00"))
+        assertTrue(studioText(".plan-day:last-child").contains("01:00–03:00"))
+        studioEval("window.scrollTo(0,0)")
+        waitStudio("scrollY === 0")
+        studioGesture(".dial", slide = -155)
+        waitStudio("scrollY > 0")
     }
 
     @Test fun outageShowsARealRestorationWithoutTheSourcesMenu() {

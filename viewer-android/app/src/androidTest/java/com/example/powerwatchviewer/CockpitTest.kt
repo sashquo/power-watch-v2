@@ -23,7 +23,7 @@ class CockpitTest {
     @Test fun compactOffAndLargeTypeKeepTimelineAndControlsReachable() {
         compose.showStudio(scenario(off = true), width = 320, font = 1.5f)
         assertEquals("Світла немає", studioText(".status"))
-        studioCount(".dial[role=button] svg[aria-label]", 1)
+        studioCount(".dial svg[role=img][aria-label]", 1)
         studioCapture("v17-off-compact")
         assertEquals("true", studioEval("""Array.from(document.querySelectorAll('.ev .t,.ev .k')).every(n=>
             n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().height<1.55*parseFloat(getComputedStyle(n).fontSize)*1.5)"""))

@@ -112,16 +112,16 @@ private fun liveClock(): Long {
     val devices = s.status?.optJSONArray("devices")?.objects().orEmpty()
     val device = devices.find { it.optString("device_id") == s.deviceId }
     var reconnect by rememberSaveable { mutableStateOf(false) }
-    var tools by rememberSaveable { mutableStateOf<String?>(null) }
+    var radiusOpen by rememberSaveable { mutableStateOf(false) }
     var selected by remember(s.deviceId, date) { mutableStateOf<Long?>(null) }
     LaunchedEffect(navigationRequest) {
-        if (navigationRequest > 0L) { tools = null; selected = null }
+        if (navigationRequest > 0L) { radiusOpen = false; selected = null }
     }
     LaunchedEffect(openedChange, s.missingChangeId, s.changeDetail) {
         if (openedChange?.startsWith("grouped-") == true && s.changeDetail == null &&
             s.missingChangeId == openedChange) {
             openedChange = null
-            tools = "plan"
+            returnToTop = navigationRequest
         }
     }
     val palette = LocalDashboardPalette.current
@@ -162,10 +162,11 @@ private fun liveClock(): Long {
                             "palette" -> DashboardPalette.entries.getOrNull(value.toInt())?.let(onPalette)
                             "sensor" -> selected = value.toLongOrNull()
                             "change" -> openedChange = value
-                            "radius", "plan" -> tools = route
+                            "radius" -> radiusOpen = true
                         }
                     }, refresh = { refreshKey++; model?.refresh() })
-                    if (s.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.light)
+                    if (s.loading && s.status == null && s.schedule == null && s.timeline == null && !hasUsb && acDay == null)
+                        LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.light)
                 }
             }
             selected?.let { start ->
@@ -174,28 +175,17 @@ private fun liveClock(): Long {
                     DashboardObservation(day, it) { selected = null }
                 }
             }
-            if (tools != null) {
-                ModalBottomSheet(onDismissRequest = { tools = null }, containerColor = DashboardBackground) {
+            if (radiusOpen) {
+                ModalBottomSheet(onDismissRequest = { radiusOpen = false }, containerColor = DashboardBackground) {
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (tools == "plan") {
-                            val plans = remember(s, date, now) { studioPlans(s, date, now).map(::studioPublishedDay) }
-                            if (plans.first().saved && plans.first().intervals.isNotEmpty()) {
-                                val notice = when {
-                                    dashboard.optBoolean("emergency") -> "Екстрені відключення"
-                                    dashboard.optBoolean("waiting") -> "Очікуємо на графік"
-                                    else -> null
-                                }
-                                if (notice != null) Text(notice, color = DashboardText, fontFamily = DashboardMono)
-                            }
-                            plans.forEach { DashboardPublishedSchedule(it, date) }
-                        } else if (model != null) RadiusSettings()
-                        if (tools == "radius" && devices.size > 1 && s.status?.isNull("primary_device_id") == true) {
+                        if (model != null) RadiusSettings()
+                        if (devices.size > 1 && s.status?.isNull("primary_device_id") == true) {
                             Row(Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 devices.forEach { item ->
                                     val id = item.getString("device_id")
-                                    FilterChip(s.deviceId == id, onClick = { model?.selectDevice(id); tools = null },
+                                    FilterChip(s.deviceId == id, onClick = { model?.selectDevice(id); radiusOpen = false },
                                         label = { Text(id) })
                                 }
                             }

@@ -95,7 +95,8 @@ data class ViewerState(
     val changes: List<JSONObject> = emptyList(),val changesFrom: String = LocalDate.parse(today()).minusDays(6).toString(),val changesTo: String = today(),
     val changesCursor: String? = null,val changesLoading: Boolean = false,val changesError: String? = null,val historyIndexPending: Boolean = false,
     val changeDetail: JSONObject? = null,val missingChangeId: String? = null,val stability: JSONObject? = null,val stabilityError: String? = null,
-    val energy: JSONObject? = null,val energyLoading: Boolean = false,val energyError: String? = null,val scheduleThreshold: Int = 10
+    val energy: JSONObject? = null,val energyLoading: Boolean = false,val energyError: String? = null,val scheduleThreshold: Int = 10,
+    val overnightGrid: GridStart? = null
 )
 
 internal fun scheduleAdvanced(schedule: JSONObject, status: JSONObject?): Boolean {

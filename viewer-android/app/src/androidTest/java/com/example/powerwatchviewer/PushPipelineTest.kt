@@ -2,6 +2,7 @@ package com.example.powerwatchviewer
 
 import android.Manifest
 import android.app.NotificationManager
+import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -22,8 +23,17 @@ class PushPipelineTest {
         try {
             assertTrue(PushNotifications.show(context,data));assertFalse(PushNotifications.show(context,data))
             assertTrue(PushNotifications.show(context,data+mapOf("event_id" to on,"title" to "⚡ Світло з’явилось")))
-            val active=manager.activeNotifications.filter { it.tag==off||it.tag==on }
+            // NotificationManager.notify enqueues the update. Publication by
+            // Android can finish after both calls and the dedupe writes return.
+            fun posted() = manager.activeNotifications.filter { it.tag == off || it.tag == on }
+            val deadline = SystemClock.elapsedRealtime() + 3_000L
+            var active = posted()
+            while (active.size < 2 && SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(50)
+                active = posted()
+            }
             assertEquals(2,active.size)
+            assertEquals(setOf(off, on), active.map { it.tag }.toSet())
             assertEquals("🕯 Світло зникло",active.first { it.tag==off }.notification.extras.getString("android.title"))
             assertEquals("TEST повідомлення.",active.first { it.tag==off }.notification.extras.getString("android.text"))
             assertEquals(R.drawable.ic_notification,active.first {it.tag==off}.notification.smallIcon.resId)

@@ -1,6 +1,5 @@
-import { chartGeometry, minuteSeries, dayNotice, clock, liquidMode, maxPower, loadBudget, budgetAction } from './telemetry.mjs';
+import { chartGeometry, minuteSeries, dayNotice, clock, liquidMode, maxPower, loadBudget, budgetAction, energyDuration as duration } from './telemetry.mjs';
 window.createStudio=({html,Hero,Upcoming,useEffect,useRef,useState,reduce})=>{
- const duration=n=>n==null?'—':n<1?'менше 1 хв':[n>=60?`${Math.floor(n/60)} год`:'',n%60?`${n%60} хв`:''].filter(Boolean).join(' ');
  function Liquid({soc,mode,palette,state}){
   const ref=useRef(null);
   useEffect(()=>{
@@ -20,26 +19,24 @@ window.createStudio=({html,Hero,Upcoming,useEffect,useRef,useState,reduce})=>{
   return html`<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill=${type==='power'?'currentColor':'none'} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round"><path d=${shapes[type]}/></svg>`
  }
  function Metrics({watts,minutes}){
-  return html`<div class="readings"><div><span>${glyph('power')}Вихід</span><strong>${watts??'—'} <small>Вт</small></strong></div><div><span>${glyph('timer')}Вистачить на</span><strong class=${minutes>=600||minutes<1?'extended':''}>${duration(minutes).split(' ').map((s,i)=>/^\d+$/.test(s)?s+' ':html`<small key=${i}>${s} </small>`)}</strong></div></div>`
+  return html`<div class="readings runtime"><div><span>${glyph('power')}Вихід</span><strong>${watts??'—'} <small>Вт</small></strong></div><div><span>${glyph('timer')}Вистачить на</span><strong class=${minutes>=6000?'long':minutes>=600?'extended':''}>${minutes==null?'—':duration(minutes).split(' ').map((s,i)=>/^\d+$/.test(s)?s+' ':html`<small key=${i}>${s} </small>`)}</strong></div></div>`
  }
  function History({charging,energy}){
-  const [battery,setBattery]=useState(false),[cursor,select]=useState(null);
+  const [battery,setBattery]=useState(false);
   const rows=minuteSeries(energy.fresh&&energy.current?[...energy.items,energy.current]:energy.items,charging);
   const n=Math.max(0,rows.length-1);
   const temperature=energy.current?.battery_temperature_c;
   const values=rows.map(r=>battery?r.soc:r.watts);
-  const {points,top,bottom,line,area,dots,average,peak}=chartGeometry(values,battery,maxPower);
-  const index=cursor===null?null:Math.min(n,cursor);
-  const unit=battery?'%':' Вт',name=battery?'Заряд':charging?'Вхід':'Споживання';
-  const read=i=>rows[i]?`${rows[i].time} · ${values[i]??'—'}${unit}`:'—';
+  const {top,bottom,line,area,dots,average,peak}=chartGeometry(values,battery,maxPower,charging?energy.peakInputW:energy.peakOutputW);
+  const name=battery?'Заряд':charging?'Вхід':'Споживання';
+  const description=battery?name:name+' · Пік '+(peak??'—')+' Вт';
   const delta=values[n]!=null&&values[0]!=null?+(values[n]-values[0]).toFixed(1):null;
   return html`<section class="historyMini" aria-label="Історія EcoFlow">
-   <div class="chartHead">${index===null?(!n&&html`<span>Ще немає історії</span>`):html`<output>${read(index)}</output>`}<span class="temp" aria-label=${`Температура батареї ${temperature??'—'} °C`}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M9 13V5a3 3 0 0 1 6 0v8a5 5 0 1 1-6 0Z M12 9v8"/><circle cx="12" cy="17" r="1"/></svg>${temperature??'—'}°C</span>
+   <div class="chartHead">${!n&&html`<span>Ще немає історії</span>`}<span class="temp" aria-label=${`Температура батареї ${temperature??'—'} °C`}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M9 13V5a3 3 0 0 1 6 0v8a5 5 0 1 1-6 0Z M12 9v8"/><circle cx="12" cy="17" r="1"/></svg>${temperature??'—'}°C</span>
    <div class="tabs" role="group" aria-label="Одиниці графіка">${['Вт','%'].map((s,i)=>html`<button key=${s} disabled=${!n} aria-label=${i?'Заряд, %':charging?'Заряджання, Вт':'Споживання, Вт'} aria-pressed=${battery===!!i} onClick=${()=>setBattery(!!i)}>${s}</button>`)}</div></div>
-   ${n>0&&html`<div class="plot" style=${{color:battery?'var(--ink)':'var(--power)'}}>
+   ${n>0&&html`<div class="plot" role="img" aria-label=${description+' за '+n+' хв'} style=${{color:battery?'var(--ink)':'var(--power)'}}>
    <div class="valueTicks" aria-hidden="true">${[top,(top+bottom)/2,bottom].map(value=>html`<span key=${value}>${String(value).replace('.',',')}</span>`)}</div>
-   <svg key=${name} aria-hidden="true" viewBox="0 0 300 76" preserveAspectRatio="none"><defs><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stopColor="currentColor" stopOpacity=".28"/><stop offset="1" stopColor="currentColor" stopOpacity="0"/></linearGradient></defs><path class="area" d=${area} fill="url(#shade)"/><path class="curve" pathLength="1" d=${line} stroke="currentColor" strokeWidth="2.2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" fill="none"/>${dots.map(([x,y])=>html`<circle key=${x} cx=${x} cy=${y} r="2" fill="currentColor"/>`)}${points[index]&&html`<g><line x1=${points[index][0]} x2=${points[index][0]} y1="0" y2="76" stroke="currentColor" opacity=".65"/></g>`}</svg>${points[index]&&html`<i aria-hidden="true" class="point" style=${{left:points[index][0]/3+'%',top:points[index][1]/76*100+'%'}}/>`}
-   <input type="range" aria-label=${name+' за '+n+' хв'} min="0" max=${n} value=${index??n} aria-valuetext=${read(index??n)} onFocus=${()=>select(prev=>prev??n)} onInput=${e=>select(+e.target.value)} onPointerDown=${e=>{const box=e.currentTarget.getBoundingClientRect();select(Math.max(0,Math.min(n,Math.round(n*(e.clientX-box.left)/box.width))))}} onKeyDown=${e=>{if(e.key==='Escape')e.currentTarget.blur()}} onBlur=${e=>{if(!e.relatedTarget?.closest('.tabs'))select(null)}}/>
+   <svg key=${name} aria-hidden="true" viewBox="0 0 300 76" preserveAspectRatio="none"><defs><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stopColor="currentColor" stopOpacity=".28"/><stop offset="1" stopColor="currentColor" stopOpacity="0"/></linearGradient></defs><path class="area" d=${area} fill="url(#shade)"/><path class="curve" pathLength="1" d=${line} stroke="currentColor" strokeWidth="2.2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" fill="none"/>${dots.map(([x,y])=>html`<circle key=${x} cx=${x} cy=${y} r="2" fill="currentColor"/>`)}</svg>
    </div>
    <div class="axis"><span>${rows[0].time}</span>${n>2&&html`<span>${rows[Math.round(n/2)].time}</span>`}<span>${rows[n].time}</span></div>
    <div class="averages">${battery?html`<span>${glyph('battery')}Зміна заряду</span><b>${delta>0?'+':''}${delta??'—'} в. п.</b>`:html`<span>${glyph('avg')}Сер. <b>${average??"—"} Вт</b></span><span>${glyph('peak')}Пік <b>${peak??"—"} Вт</b></span>`}</div>`}</section>`
@@ -50,7 +47,7 @@ window.createStudio=({html,Hero,Upcoming,useEffect,useRef,useState,reduce})=>{
   const estimate=loadBudget(load,soc,minutes,runtime);
   const {short,delta,remaining}=estimate??{};
   return html`<div class="budget" data-short=${short}>
-   <${Metrics} watts=${load} minutes=${runtime==null?null:Math.floor(runtime)}/>
+   <${Metrics} watts=${load} minutes=${runtime}/>
    ${sample.input_total_w>0&&html`<div class="charge-time">Вхід · ${sample.input_total_w} Вт</div>`}
    ${estimate&&html`<div class="forecast" aria-live="polite"><div>${glyph('battery')}${short?`До ${etaClock??clock(now+minutes)} бракує`:`О ${etaClock??clock(now+minutes)} залишиться`}<b>${short?duration(Math.ceil(minutes-runtime)):Math.round(remaining)+'%'}</b></div><div>${glyph(delta==null||delta<0?'minus':'plus')}${budgetAction(delta)}${delta!=null&&delta!==0&&html`<b>${Math.abs(delta)} Вт</b>`}</div></div>`}
   </div>`
@@ -66,7 +63,7 @@ window.createStudio=({html,Hero,Upcoming,useEffect,useRef,useState,reduce})=>{
    ${!off&&grid&&html`<div class="mains" style=${{textAlign:'center',margin:0}}>${grid}</div>`}
    <h1 class="status">${d.status[0]} <em>${d.status[1]}</em></h1>
    <div class="eta">${delay>0?html`${off?'Буде через':'Вимкнуть через'}<b>${duration(delay)}</b>`:d.awaitingSensor?'Чекаємо на сенсор':d.delay>0?html`Затримка<b>${duration(d.delay)}</b>`:dayNotice(d)}</div>
-   <div class="scene"><${Hero} d=${d}><div class="battery sphere">${telemetry&&html`<${Liquid} palette=${palette} state=${d.state} soc=${soc} mode=${liquidMode(mode)}/>`}<span>EcoFlow</span><strong>${telemetry?html`${soc}<small>%</small>`:'—'}</strong><span>${!telemetry?'Немає даних':mode===-1?'—':['Розряд','Заряджання','Очікування','Повний заряд'][mode]}</span></div><//></div>
+   <div class="scene"><${Hero} d=${d}><div class="battery sphere">${telemetry&&html`<${Liquid} palette=${palette} state=${d.state} soc=${soc} mode=${liquidMode(mode)}/>`}<span>EcoFlow</span><strong class=${String(soc).length>3?'fractional':''}>${telemetry?html`${soc}<small>%</small>`:'—'}</strong><span>${!telemetry?'Немає даних':mode===-1?'—':['Розряд','Заряджання','Очікування','Повний заряд'][mode]}</span></div><//></div>
    <${Upcoming} d=${d}/>
    ${showWatts&&html`<div class="instrument">
    ${mode!==0?html`<div class="readings">

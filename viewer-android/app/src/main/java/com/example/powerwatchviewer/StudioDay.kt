@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 private const val MINUTE_MS = 60_000L
 private val changeId = Regex("[a-zA-Z0-9-]{1,80}")
@@ -23,7 +24,8 @@ internal fun studioAcInput(energy: JSONObject, now: Long, automaticTransfer: Boo
     if (current.opt("online") != true || current.opt("hid_ok") != true) return null
     val observed = timestamp(current.optString("observed_at")) ?: return null
     val ttl = energy.optLong("fresh_for_s")
-    if (ttl !in 1L..150L || now - observed !in 0L..(ttl * 1000L)) return null
+    val sampleClock = now + energy.optLong("clockOffsetMs").coerceIn(-3_000, 3_000)
+    if (ttl !in 1L..150L || sampleClock - observed !in 0L..(ttl * 1000L)) return null
     val ac = current.opt("ac_present")
     if (ac is Boolean) return ac
     if (!automaticTransfer || !current.isNull("ac_present")) return null
@@ -59,7 +61,7 @@ private fun emergencyReference(schedule: JSONObject, group: String, date: LocalD
     return slots
 }
 
-// The clock, the inline schedule and the tapped sheet must all use the same two civil days.
+// The clock and the inline schedule must use the same two civil days.
 // A timeline can supply saved hours, but never supersede a newer explicit bulletin.
 internal fun studioPlans(state: ViewerState, date: LocalDate, now: Long): List<JSONObject> {
     val schedule = suppressConflictingPlan(state.schedule, state.status, now)?.takeIf { matchesViewerGroup(it, state.group) }
@@ -191,7 +193,7 @@ internal fun studioDay(
         .put("history", if (primary) {
             // Use the same transition rule while /ac is loading or offline.
             val runs = stationDay?.getJSONArray("rows") ?: gridHistory(day.actual)
-            newestGridRows(runs, now, power)
+            newestGridRows(runs, now, power, day.start, state.gridStartFor(date, now))
         } else day.history())
         .put("schedule", verified)
         .put("events", JSONArray(events.map { event ->
@@ -303,7 +305,7 @@ internal fun gridHistory(intervals: List<ChartInterval>): JSONArray {
     fun finish() {
         if (measured == 0L) return
         val row = JSONObject().put("from", clock(start)).put("to", clock(end))
-            .put("s", state).put("active", false).put("endMs", end)
+            .put("s", state).put("active", false).put("startMs", start).put("endMs", end)
             .put("min", measured / MINUTE_MS.toDouble()).put("dur", dashboardDuration(measured))
         if (gaps.isNotEmpty()) {
             val span = (end - start).toDouble()
@@ -333,8 +335,34 @@ internal fun gridHistory(intervals: List<ChartInterval>): JSONArray {
     return rows
 }
 
-private fun newestGridRows(runs: JSONArray, now: Long, power: String): JSONArray {
+private fun JSONObject.fullGridRow(midnight: Long, edge: GridStart?): JSONObject {
+    if (optLong("startMs") != midnight) return this
+    if (edge == null || edge.since > midnight || studioPower(edge.state) != optString("s")) {
+        // The beginning of the reporting window is not a switch.
+        return JSONObject(this, keys().asSequence().toList().toTypedArray()).put("clipped", true)
+    }
+    if (edge.since == midnight) return this
+    val extra = midnight - edge.since
+    val oldSpan = getLong("endMs") - midnight
+    val span = (oldSpan + extra).toDouble()
+    val measured = (getDouble("min") * MINUTE_MS).roundToLong() + extra
+    val instant = Instant.ofEpochMilli(edge.since)
+    val label = dayLabel(instant.atZone(Kyiv).toLocalDate().toString(), edge.date.toString())
+    val extended = JSONObject(this, keys().asSequence().toList().toTypedArray())
+        .put("startMs", edge.since).put("fromDay", label).put("from", localTime(instant.toString()))
+        .put("min", measured / MINUTE_MS.toDouble()).put("dur", dashboardDuration(measured))
+    optJSONArray("gaps")?.let { gaps ->
+        extended.put("gaps", JSONArray((0 until gaps.length()).map { index ->
+            val gap = gaps.getJSONArray(index)
+            JSONArray().put((extra + oldSpan * gap.getDouble(0)) / span).put(oldSpan * gap.getDouble(1) / span)
+        }))
+    }
+    return extended
+}
+
+private fun newestGridRows(runs: JSONArray, now: Long, power: String, midnight: Long, edge: GridStart?): JSONArray {
     val newest = runs.objects().asReversed().toMutableList()
+    if (newest.isNotEmpty()) newest[newest.lastIndex] = newest.last().fullGridRow(midnight, edge)
     val last = newest.firstOrNull()
     // /ac can arrive between 15 s clock ticks. Never mutate the cached reading
     // or carry a live highlight across a disconnect or a switch.

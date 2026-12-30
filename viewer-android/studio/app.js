@@ -1,5 +1,5 @@
 import './studio.js';
-import {liveMode, clock, planLabel, readingTime} from './telemetry.mjs';
+import {liveMode, clock, planLabel, readingTime, batteryEnd} from './telemetry.mjs';
 import React, { useState, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import htm from 'htm';
@@ -94,26 +94,46 @@ const Arrow = () => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentCol
 const Icon = ({ s }) => s === 'unknown' ? html`<span class="unknown-glyph">−</span>` : s === 'on' ? html`<${Bolt}/>` : html`<${BoltOff}/>`;
 
 /* ---------- sections ---------- */
+function BatteryEnd({angle}) {
+  // Keep the glyph upright. The inner dot still marks now when the two coincide.
+  return html`<g class="battery-end" aria-hidden="true" pointer-events="none" transform=${`rotate(${angle} 176 160)`}>
+    <path d="M176 33V45" stroke="var(--bg)" stroke-width="5" stroke-linecap="round"/>
+    <path d="M176 33V45" stroke="var(--power)" stroke-width="2.5" stroke-linecap="round"/>
+    <g transform=${`rotate(${-angle} 176 27)`}>
+      <rect x="165" y="20" width="22" height="14" rx="5" fill="var(--bg)"/>
+      <rect x="168.5" y="23" width="13" height="8" rx="1.8" fill="none" stroke="var(--power)" stroke-width="1.6"/>
+      <path d="M184 26V28M171.5 26V28" stroke="var(--power)" stroke-width="1.9" stroke-linecap="round"/>
+    </g>
+  </g>`;
+}
+
 function Hero({ d, children }) {
   const NOW = d.now;
+  const end = batteryEnd(d.energy);
+  // Shorten just the outer tip of the current-time hand where it would
+  // cross the battery glyph. The dot and the inner tip stay in place.
+  const distance = end && Math.abs(NOW/4-end.angle);
+  const near = end && Math.min(distance,360-distance)<6;
+  const estimate = end ? ' Заряду орієнтовно до '+end.time+'.' : '';
   const useAC=d.primaryEcoFlow || d.source==='ac' || (d.source==='unknown' && d.energy?.acDay?.arcs?.length);
   const arcs = useAC ? (d.energy?.acDay?.arcs??d.actual) : d.actual;
   const label = (useAC?'Мережа':'Сенсор')+(d.saved?' і збережений графік. Зараз ':' і графік. Зараз ')+clock(NOW)+'.';
   return html`<section class="hero">
-    <div class="dial" ...${d.energy?{...activate("plan"), "aria-label":"Графік на сьогодні й завтра"}:{}}><svg viewBox="0 0 352 320" role="img" aria-label=${label}>
+    <div class="dial"><svg viewBox="0 0 352 320" role="img" aria-label=${label+estimate}>
       <circle cx="176" cy="160" r="124" fill="var(--bg)" fill-opacity=".72" stroke="var(--line)" stroke-width="1"/>
       ${Array.from({length:144},(_,i)=>html`<line key=${i} x1="176" x2="176" y1="29" y2=${i%6===0?24:27} transform=${`rotate(${i*2.5} 176 160)`} stroke="var(--muted)" opacity=${i%6===0?.8:.4}/>`)}
       ${useAC&&html`<circle cx="176" cy="160" r="120" stroke="var(--line)" stroke-width="9" fill="none"/>`}
       ${[...arcs,...d.plan].map(([a,b,s],i)=>{const gap=Math.min(1,(b-a)/4);const pos=t=>[176+120*Math.sin(t*Math.PI/720),160-120*Math.cos(t*Math.PI/720)].join(' ');return html`<path key=${i} d=${`M ${pos(a+gap)} A 120 120 0 ${b-a-2*gap>720?1:0} 1 ${pos(b-gap)}`} fill="none" stroke=${COLOR[s]} stroke-width="9" stroke-dasharray=${i<arcs.length?undefined:d.saved?'1.6 3.4':'2.6 2.3'} opacity=${i<arcs.length?1:d.saved?.62:.75}/>`})}
       ${Array.from({length:24},(_,i)=>html`<line key=${i} x1="176" x2="176" y1="52" y2=${i%6===0?60:55} stroke="var(--muted)" transform=${`rotate(${i*15} 176 160)`}/>`)}
-      <g transform=${`rotate(${NOW/4} 176 160)`}><line x1="176" y1="26" x2="176" y2="56" stroke="var(--ink)" stroke-width="2"/><circle cx="176" cy="40" r="5" fill="var(--ink)" stroke="var(--bg)" stroke-width="2"/></g>
-      <g text-anchor="middle" dominant-baseline="central" fill="var(--muted)" font-size="14"><text x="176" y="12">00</text><text x="324" y="160">06</text><text x="176" y="308">12</text><text x="28" y="160">18</text></g>
+      ${end&&html`<${BatteryEnd} angle=${end.angle}/>`}
+      <g transform=${`rotate(${NOW/4} 176 160)`}><line x1="176" y1=${near?36:26} x2="176" y2="56" stroke="var(--ink)" stroke-width="2"/><circle cx="176" cy="40" r="5" fill="var(--ink)" stroke="var(--bg)" stroke-width="2"/></g>
+      <g text-anchor="middle" dominant-baseline="central" fill="var(--muted)" font-size="14"><text x="176" y="12">00</text><text x="330" y="160">06</text><text x="176" y="308">12</text><text x="22" y="160">18</text></g>
     </svg>${children}</div>
   </section>`;
 }
 
 function Upcoming({d}) {
-  return html`<div class="upcoming" ...${activate("plan")} aria-label="Графік відключень">
+  return html`<div class="upcoming" role="group" aria-label="Графік відключень">
     <${Events} d=${d} state=${d.state}/>
     ${d.days?.map((day,i)=>(day.windows.length>0||day.status==='NoOutages')&&html`<div class="plan-day" key=${i}>
       <div class="plan-meta"><strong>${day.label}</strong>${day.saved&&html`<small>${day.status==='EmergencyShutdowns'?'орієнтовно':'збережено'}</small>`}
@@ -136,7 +156,7 @@ function Events({ d, state }) {
     const measure = () => {
       if (!row.isConnected) return;
       row.removeAttribute('data-compact');
-      if (Array.from(row.querySelectorAll('.k,.t')).some(n => n.scrollWidth > n.clientWidth + 1)) {
+      if (Array.from(row.querySelectorAll('.k')).some(n => n.scrollWidth > n.parentElement.clientWidth - 6)) {
         row.setAttribute('data-compact','');
       }
     };
@@ -162,8 +182,8 @@ function History({ d, state }) {
     <ol class="rows swap" key=${'h' + state}>
       ${d.history.map((r, i) => html`<li ...${activate(r.start && `sensor/${r.start}`)} key=${i} class=${'row' + ((r.active ?? (i === 0)) ? ' active' : '')} style=${{ '--c': COLOR[r.s], listStyle: 'none' }}>
         <span class="ic"><${Icon} s=${r.s}/></span>
-        <span class="iv">${r.from} — ${r.to}<span class="bar" style=${{ width: (r.min / max) * 100 + '%' }} aria-label=${r.gapDuration?'Без даних '+r.gapDuration:undefined} role=${r.gapDuration?'img':undefined}>${r.gaps?.map(([left,width],j)=>html`<i key=${j} style=${{left:left*100+'%',width:width*100+'%'}}/>`)}</span></span>
-        <span class="du">${r.dur}<small class="hidden-state">${r.s === 'unknown' ? 'Без даних' : r.s === 'on' ? 'Зі світлом' : 'Без світла'}</small></span>
+        <span class="iv"><span class="row-time">${r.fromDay && html`<small>${r.fromDay} </small>`}${r.clipped ? (r.active ? 'Триває' : `До ${r.to}`) : `${r.from} — ${r.to}`}</span><span class="bar" style=${{ width: (r.min / max) * 100 + '%' }} aria-label=${r.gapDuration?'Без даних '+r.gapDuration:undefined} role=${r.gapDuration?'img':undefined}>${r.gaps?.map(([left,width],j)=>html`<i key=${j} style=${{left:left*100+'%',width:width*100+'%'}}/>`)}</span></span>
+        <span class="du">${r.dur}${r.clipped && html`<small class="today-only">сьогодні</small>`}<small class="hidden-state">${r.s === 'unknown' ? 'Без даних' : r.s === 'on' ? 'Зі світлом' : 'Без світла'}</small></span>
       </li>`)}
     </ol>
   </section>`;

@@ -19,7 +19,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import android.os.SystemClock
 import kotlinx.coroutines.flow.first
@@ -33,9 +32,11 @@ import java.time.Instant
 private const val MAX_AGE_S = 150
 private const val REFRESH_MS = 60_000L
 private const val COOLDOWN_MS = 5_000L
+private const val PEAK_WINDOW_MINUTES = 30L
 
 private fun emptyStudioEnergy() = JSONObject()
     .put("fresh", false).put("current", JSONObject.NULL)
+    .put("peakInputW", JSONObject.NULL).put("peakOutputW", JSONObject.NULL)
     .put("as_of", JSONObject.NULL).put("fresh_for_s", 0).put("items", JSONArray())
 
 private fun JSONObject.timestamp(field: String): Instant? {
@@ -163,6 +164,99 @@ internal fun projectAcDay(doc: JSONObject, now: Instant): JSONObject? {
         .put("arcs",civilArcs(date,until.toEpochMilli(),ranges))
 }
 
+// ASUS pauses rapid reads at the end of each UTC minute to upload a durable
+// sample. Fetch that sample just after the upload, instead of drifting a
+// request duration every minute. Each channel still has a single writer.
+internal fun studioRefreshDelay(packet: JSONObject?): Long {
+    val time = packet?.timestamp("as_of") ?: return 15_000L
+    val untilBoundary = REFRESH_MS - Math.floorMod(time.toEpochMilli(), REFRESH_MS)
+    return (untilBoundary + 1_300L).coerceAtLeast(COOLDOWN_MS)
+}
+
+/** In-memory only. Each successful response replaces its own channel. */
+internal class StudioReadings {
+    private val empty = emptyStudioEnergy()
+    private var history = empty
+    private var fast = empty
+    private var ac: JSONObject? = null
+    private var last = empty
+    private var offsetMs: Long? = null
+    private class Peaks(var inputW: Double? = null, var outputW: Double? = null)
+    private val peaks = sortedMapOf<Long, Peaks>()
+
+    fun clear(): JSONObject {
+        history = empty
+        fast = empty
+        ac = null
+        last = empty
+        offsetMs = null
+        peaks.clear()
+        return empty
+    }
+
+    // Keep both endpoints of the chart's half hour, at most 31 UTC minutes.
+    // A later live reading may replace the chart point but not a measured high.
+    private fun recordPeak(projected: JSONObject) {
+        val current = projected.optJSONObject("current") ?: return
+        val minute = Math.floorDiv(current.timestamp("observed_at")?.epochSecond ?: return, 60L)
+        val peak = peaks.getOrPut(minute) { Peaks() }
+        (current.opt("input_total_w") as? Number)?.toDouble()?.let { peak.inputW = maxOf(peak.inputW ?: it, it) }
+        (current.opt("output_total_w") as? Number)?.toDouble()?.let { peak.outputW = maxOf(peak.outputW ?: it, it) }
+        peaks.headMap(peaks.lastKey() - PEAK_WINDOW_MINUTES).clear()
+    }
+
+    // Use the response clock only for small handset clock differences. Never
+    // extend a lease on repeated reads or let a late response move time back.
+    fun accept(path: String, packet: JSONObject, received: Instant, roundTripMs: Long = 0L) {
+        if (path == "/ac") {
+            projectAcDay(packet, received.plusMillis(offsetMs ?: 0L))?.let { ac = it }
+            return
+        }
+        val server = packet.timestamp("as_of") ?: return
+        val rapid = path == "/live"
+        val previous = if (rapid) fast else history
+        val previousServer = previous.timestamp("as_of")
+        if (previousServer?.isAfter(server) == true) return
+        val delta = server.toEpochMilli() + roundTripMs / 2 - received.toEpochMilli()
+        val correction = offsetMs ?: delta.takeIf {
+            server != previousServer && roundTripMs in 0..1_000 && it in -3_000..3_000
+        }
+        val next = projectStudioEnergy(packet, received.plusMillis(correction ?: 0L))
+        if (next.isNull("as_of")) return
+        if (rapid && (next.getInt("fresh_for_s") > 5 || next.getJSONArray("items").length() > 1)) return
+        offsetMs = correction
+        recordPeak(next)
+        if (!rapid) {
+            history = next
+        } else if (next.getJSONArray("items").length() != 0) {
+            fast = next
+        } else if (fast.optBoolean("fresh")) {
+            // A live slot can be empty on initial connection. After a live
+            // sample, preserve its timestamp as a barrier to older minutes.
+            fast = next.put("items", fast.getJSONArray("items"))
+        }
+    }
+
+    fun snapshot(wall: Instant): JSONObject {
+        if (history === empty && fast === empty && ac == null) return empty
+        val now = wall.plusMillis(offsetMs ?: 0L)
+        val next = combineStudioEnergy(history, fast, ac, now)
+            .put("clockOffsetMs", offsetMs ?: 0L)
+        val visible = next.optJSONObject("current")?.timestamp("observed_at")?.let {
+            val end = Math.floorDiv(it.epochSecond, 60L)
+            peaks.subMap(end - PEAK_WINDOW_MINUTES, end + 1).values
+        }.orEmpty()
+        next.put("peakInputW", visible.mapNotNull { it.inputW }.maxOrNull() ?: JSONObject.NULL)
+            .put("peakOutputW", visible.mapNotNull { it.outputW }.maxOrNull() ?: JSONObject.NULL)
+        if (last.opt("current") !== next.opt("current") || last.opt("items") !== next.opt("items") ||
+            last.opt("observed") != next.opt("observed") || last.opt("acDay") !== next.opt("acDay") ||
+            last.opt("clockOffsetMs") != next.opt("clockOffsetMs") ||
+            last.opt("peakInputW") != next.opt("peakInputW") || last.opt("peakOutputW") != next.opt("peakOutputW") ||
+            last.optBoolean("rapid") != next.optBoolean("rapid")) last = next
+        return last
+    }
+}
+
 private suspend fun Repository.studioRequest(origin: String, suffix: String): JSONObject = withContext(Dispatchers.IO) {
     val token = vault.get("session")
     if (token.isBlank() || server != origin) throw ApiException(401)
@@ -194,92 +288,89 @@ internal fun rememberStudioEnergy(
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val origin = state.server
+    val readings = remember(repository, origin, generation) { StudioReadings() }
+    return studioFeed(readings, lifecycle, state.sessionExpires, refreshKey,
+        authorized = { repository.connected && repository.server == origin },
+        request = { repository.studioRequest(origin, it) })
+}
+
+@Composable
+internal fun studioFeed(
+    readings: StudioReadings,
+    lifecycle: Lifecycle,
+    expiresAt: String?,
+    refreshKey: Long,
+    authorized: () -> Boolean,
+    request: suspend (String) -> JSONObject
+): JSONObject {
     val requested by rememberUpdatedState(refreshKey)
-    val result = remember(repository, origin, generation, lifecycle) { mutableStateOf(empty) }
-    LaunchedEffect(result, state.sessionExpires) {
-        val expiry = state.sessionExpires?.let { runCatching { Instant.parse(it) }.getOrNull() }
+    // Preferences can arrive after the first reading. Updating the deadline
+    // must not tear down the active feed or clear the chart.
+    val expiry by rememberUpdatedState(remember(expiresAt) {
+        expiresAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+    })
+    val result = remember(readings) { mutableStateOf(readings.snapshot(Instant.now())) }
+    LaunchedEffect(readings, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var history = empty
-            var latest = empty
-            var ac: JSONObject? = null
             var rejected = false
-            fun clear() {
-                history=empty
-                latest=empty
-                ac=null
-                result.value=empty
-            }
             fun publish() {
                 val now = Instant.now()
-                if (rejected || (expiry != null && now>=expiry)) {
-                    rejected=true
-                    clear()
-                    return
-                }
-                if (history === empty && latest === empty && ac==null) return
-                val next=combineStudioEnergy(history,latest,ac,now)
-                val prev=result.value
-                if (prev.opt("current") !== next.opt("current") || prev.opt("items") !== next.opt("items") ||
-                    prev.opt("observed") != next.opt("observed") || prev.opt("acDay") !== next.opt("acDay") || prev.optBoolean("rapid")!=next.optBoolean("rapid")) {
-                    result.value=next
+                if (rejected || expiry?.let { now >= it } == true || !authorized()) {
+                    rejected = true
+                    result.value = readings.clear()
+                } else {
+                    result.value = readings.snapshot(now)
                 }
             }
             suspend fun fetch(path: String): JSONObject? {
                 try {
-                    return repository.studioRequest(origin,path)
+                    val sent = SystemClock.elapsedRealtime()
+                    val packet = request(path)
+                    if (!rejected) readings.accept(path, packet, Instant.now(), SystemClock.elapsedRealtime() - sent)
+                    return packet
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: ApiException) {
-                    if (e.status==401 || e.status==403 || (path.isEmpty() && e.status==404)) {
+                    if (e.status == 401 || e.status == 403 || (path.isEmpty() && e.status == 404)) {
                         rejected = true
-                        clear()
                     }
                 } catch (_: Exception) {
-                    // The expiry timer below continues during transient network failures.
+                    // Keep each channel until its own expiry during a transport error.
+                } finally {
+                    publish()
                 }
                 return null
             }
-            try {
-                coroutineScope {
-                    launch {
-                        while (isActive && !rejected) {
-                            val start = SystemClock.elapsedRealtime()
-                            val packet = fetch("/live")
-                            if (packet != null) {
-                                val sample = projectStudioEnergy(packet,Instant.now())
-                                if (sample.optJSONArray("items")?.length()!=0) latest=sample
-                            }
-                            publish()
-                            val interval = when {
-                                packet==null -> 5000L
-                                packet.optBoolean("fresh") -> 1000L
-                                else -> 2000L
-                            }
-                            delay((interval-(SystemClock.elapsedRealtime()-start)).coerceAtLeast(100L))
-                        }
+
+            // Revalidate retained readings before resuming network requests.
+            publish()
+            launch {
+                while (isActive && !rejected) {
+                    val start = SystemClock.elapsedRealtime()
+                    val packet = fetch("/live")
+                    val interval = when {
+                        packet == null -> 5000L
+                        packet.optBoolean("fresh") -> 1000L
+                        else -> 2000L
                     }
-                    for (path in listOf("", "/ac")) launch {
-                        while (isActive && !rejected) {
-                            val startedWith=requested
-                            val packet=fetch(path)
-                            if (packet!=null) {
-                                if (path.isEmpty()) history=projectStudioEnergy(packet,Instant.now())
-                                else ac=projectAcDay(packet,Instant.now())
-                            }
-                            publish()
-                            delay(COOLDOWN_MS)
-                            val cadence = if (packet==null) 15_000L else REFRESH_MS
-                            withTimeoutOrNull(cadence - COOLDOWN_MS) {
-                                snapshotFlow { requested }.first { it != startedWith }
-                            }
-                        }
-                    }
-                    while (isActive && !rejected) {
-                        publish()
-                        delay(500L)
+                    delay((interval - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(100L))
+                }
+            }
+            for (path in listOf("", "/ac")) launch {
+                while (isActive && !rejected) {
+                    val startedWith = requested
+                    val packet = fetch(path)
+                    val cadence = studioRefreshDelay(packet)
+                    delay(COOLDOWN_MS)
+                    withTimeoutOrNull(cadence - COOLDOWN_MS) {
+                        snapshotFlow { requested }.first { it != startedWith }
                     }
                 }
-            } finally { clear() }
+            }
+            while (isActive && !rejected) {
+                delay(500L)
+                publish()
+            }
         }
     }
     return result.value
