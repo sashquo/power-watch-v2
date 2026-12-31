@@ -312,15 +312,24 @@ class StudioEnergyTest {
         assertTrue(feed.snapshot(phone.plusMillis(1951)).isNull("current"))
     }
 
+    @Test fun minuteBoundaryRechecksOnlyAnUploadThatMayStillBeInFlight() {
+        val delayed = response(sample(90)).put("as_of", now.minusSeconds(27).toString())
+        assertEquals(5_000L, studioRefreshDelay(delayed))
+        assertEquals(55_000L, studioRefreshDelay(delayed.put("as_of", now.minusSeconds(22).toString())))
+        val partial = response(sample(30).put("cdc_ok", false)).put("as_of", now.minusSeconds(27).toString())
+        assertEquals(60_000L, studioRefreshDelay(partial))
+        assertEquals(60_000L, studioRefreshDelay(response(sample(150)).put("as_of", now.minusSeconds(27).toString())))
+    }
+
     @Test fun historyPollsAlignToUploadsWithoutBurstsOrCumulativeDrift() {
         fun at(ms: Long) = JSONObject().put("as_of", Instant.ofEpochMilli(ms).toString())
-        assertEquals(11_300L, studioRefreshDelay(at(50_000L)))
-        assertEquals(5_000L, studioRefreshDelay(at(56_300L)))
+        assertEquals(13_000L, studioRefreshDelay(at(50_000L)))
+        assertEquals(6_700L, studioRefreshDelay(at(56_300L)))
         assertEquals(5_000L, studioRefreshDelay(at(59_000L)))
         assertEquals(5_000L, studioRefreshDelay(at(59_999L)))
-        assertEquals(61_300L, studioRefreshDelay(at(60_000L)))
-        assertEquals(59_800L, studioRefreshDelay(at(61_500L)))
-        assertEquals(60_400L, studioRefreshDelay(at(60_900L)))
+        assertEquals(63_000L, studioRefreshDelay(at(60_000L)))
+        assertEquals(61_500L, studioRefreshDelay(at(61_500L)))
+        assertEquals(62_100L, studioRefreshDelay(at(60_900L)))
         assertEquals(15_000L, studioRefreshDelay(null))
     }
 }

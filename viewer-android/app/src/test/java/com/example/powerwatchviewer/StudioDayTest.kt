@@ -52,7 +52,7 @@ class StudioDayTest {
         assertEquals("06:00–07:30", model.dayRow().getJSONArray("windows").getString(0))
         assertEquals("13:15–16:00", model.dayRow().getJSONArray("windows").getString(1))
         assertEquals("20:00–23:00", model.dayRow().getJSONArray("windows").getString(2))
-        assertEquals(0, model.dayRow().getJSONArray("arcs").getJSONArray(0).getInt(0))
+        assertFalse(model.dayRow().has("arcs"))
         assertEquals(870, model.getJSONArray("plan").getJSONArray(0).getInt(0))
         assertEquals(1440, model.getJSONArray("plan").getJSONArray(3).getInt(1))
         val active = model.getJSONArray("history").getJSONObject(0)

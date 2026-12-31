@@ -3,7 +3,7 @@ val studioSandbox = providers.gradleProperty("studioSandbox").isPresent
 if (!studioSandbox && file("google-services.json").exists()) apply(plugin = "com.google.gms.google-services")
 android { namespace = "com.example.powerwatchviewer"; compileSdk = 35
  defaultConfig {
-   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 40; versionName = "1.5.7"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+   applicationId = "com.example.powerwatchviewer"; minSdk = 26; targetSdk = 35; versionCode = 41; versionName = "1.5.8"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
    if (studioSandbox) applicationId = "com.example.powerwatchviewer.studiotest"
    buildConfigField("String", "DEFAULT_GROUP", "\"37.1\"")
  }

@@ -164,13 +164,20 @@ internal fun projectAcDay(doc: JSONObject, now: Instant): JSONObject? {
         .put("arcs",civilArcs(date,until.toEpochMilli(),ranges))
 }
 
-// ASUS pauses rapid reads at the end of each UTC minute to upload a durable
-// sample. Fetch that sample just after the upload, instead of drifting a
-// request duration every minute. Each channel still has a single writer.
+// Allow the minute upload to reach D1 before reading the history. Live watts
+// use their own clock. Do not turn a missing/partial sample into a zero.
 internal fun studioRefreshDelay(packet: JSONObject?): Long {
     val time = packet?.timestamp("as_of") ?: return 15_000L
-    val untilBoundary = REFRESH_MS - Math.floorMod(time.toEpochMilli(), REFRESH_MS)
-    return (untilBoundary + 1_300L).coerceAtLeast(COOLDOWN_MS)
+    val elapsed = Math.floorMod(time.toEpochMilli(), REFRESH_MS)
+    val items = packet.optJSONArray("items")
+    val last = items?.optJSONObject(items.length() - 1)?.timestamp("observed_at")
+    // A request at startup or a slow upload can still race the new minute.
+    // Recheck once during the first few seconds, only for an adjacent minute.
+    if (elapsed < COOLDOWN_MS && last != null &&
+        Math.floorDiv(time.epochSecond, 60L) - Math.floorDiv(last.epochSecond, 60L) == 1L) {
+        return COOLDOWN_MS
+    }
+    return (REFRESH_MS - elapsed + 3_000L).coerceAtLeast(COOLDOWN_MS)
 }
 
 /** In-memory only. Each successful response replaces its own channel. */

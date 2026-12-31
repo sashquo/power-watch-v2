@@ -70,16 +70,13 @@ footer[role=button] { position:relative; }
 .app .events[data-compact] .ev .k svg{width:10px}
 .app .chg{grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr) fit-content(9em)}
 .app .ch s,.app .ch .nw{overflow-wrap:anywhere}
-.app .plan-day{padding:9px 3px 10px;border-bottom:1px solid var(--line)}
+.app .plan-day{padding:9px 3px 4px}
 .plan-meta{display:flex;align-items:baseline;gap:7px;justify-content:space-between;font-size:12px}
 .plan-meta strong{font-weight:600;flex:none}
 .plan-meta span{text-align:right;color:#bec2ca}
 .plan-meta small{color:#bfc2c9;font-size:11px}
 .plan-meta .periods{display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:flex-end}
 .periods b{color:var(--off);font-size:13px;white-space:nowrap;font-weight:500}
-.plan-track{display:flex;position:relative;height:8px;margin:9px 0 2px;background:#33383f;border-radius:4px;overflow:hidden}
-.plan-track i{position:absolute;inset-block:0}
-.plan-track em{position:absolute;inset-block:0;width:2px;background:white;box-shadow:0 0 0 1px #14171b}
 .ac-history .sh,.sensor-readings .sh{margin-bottom:9px}
 .row .du .today-only{font:inherit;font-size:10px;letter-spacing:0;color:#bec2ca}
 .row .row-time small{color:#bec2ca;font-size:.88em}

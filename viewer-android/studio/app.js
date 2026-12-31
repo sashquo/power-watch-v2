@@ -139,10 +139,6 @@ function Upcoming({d}) {
       <div class="plan-meta"><strong>${day.label}</strong>${day.saved&&html`<small>${day.status==='EmergencyShutdowns'?'орієнтовно':'збережено'}</small>`}
         ${day.windows.length?html`<span class="periods" aria-label="Відключення">${day.windows.map((window,j)=>html`<b key=${j}>${window}</b>`)}</span>`:html`<span>${planLabel(day)}</span>`}
       </div>
-      ${day.arcs.length>0&&html`<div class="plan-track" aria-hidden="true">
-        ${day.arcs.map(([a,b,s],j)=>html`<i key=${j} style=${{left:a/14.4+'%',width:(b-a)/14.4+'%',background:COLOR[s]}}/>`)}
-        ${i===0&&html`<em style=${{left:d.now/14.4+'%'}}/>`}
-      </div>`}
     </div>`)}
   </div>`
 }

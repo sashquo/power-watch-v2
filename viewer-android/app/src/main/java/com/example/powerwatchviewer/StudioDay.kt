@@ -111,12 +111,11 @@ internal fun studioPublishedDay(frame: JSONObject): DashboardPublishedDay {
     return DashboardPublishedDay(date, intervals, saved, bulletin)
 }
 
-private fun DashboardPublishedDay.toStudioRow(today: LocalDate, now: Long): JSONObject {
+private fun DashboardPublishedDay.toStudioRow(today: LocalDate): JSONObject {
     val bounds = intervals.filter { it.state == "POWER_OFF" }.map { it.start to it.end }
     val windows = scheduleWindowLabels(date, bounds).map { it.full }
     return JSONObject().put("label", if (date == today) "Сьогодні" else "Завтра")
         .put("status", status).put("saved", saved).put("windows", JSONArray(windows))
-        .put("arcs", civilArcs(date, now, intervals))
 }
 
 /** Project only display fields. Never pass a device, a location, raw API JSON or a session to the page. */
@@ -188,7 +187,7 @@ internal fun studioDay(
         .put("primaryEcoFlow",primary).put("syncError", state.error != null || state.offline)
         .put("actual", stationDay?.optJSONArray("arcs") ?: civilArcs(date, now, day.actual))
         .put("plan", if (today.knownHours() && !suspended) civilArcs(date, now, day.planned) else JSONArray())
-        .put("days", JSONArray(published.map { it.toStudioRow(date, now) }))
+        .put("days", JSONArray(published.map { it.toStudioRow(date) }))
         .put("emergency", emergency).put("waiting", waiting).put("saved", published.first().saved)
         .put("history", if (primary) {
             // Use the same transition rule while /ac is loading or offline.

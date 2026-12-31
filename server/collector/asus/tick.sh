@@ -45,7 +45,7 @@ trim() {
     done
 }
 # Never label loss of USB communications as loss of utility power.
-stamp=$(date -u -d "@$now" +%FT%TZ)
+observed=$now
 # A scheduled sample takes priority over ephemeral samples. Keep this lock
 # only for the USB read, never while waiting for the remote Worker.
 read_minute() (
@@ -56,6 +56,26 @@ read_minute() (
 if data=$(read_minute) && [ -n "$data" ]; then
     outcome=sample
     rm -f misses
+    # A valid HID-only report still confirms AC. Retry one full observation
+    # for a missed CDC read, never combine fields from two USB snapshots.
+    case "$data" in
+        *'"hid_ok":true,"cdc_ok":false'*)
+            sleep 1
+            retry_at=$(date -u +%s)
+            # The reader has a ten-second alarm. Stay inside the same minute
+            # and keep the original partial reading if the clock jumped.
+            if [ "$retry_at" -gt "$now" ] && [ "$retry_at" -le "$((now+12))" ] &&
+               [ "$((retry_at/60))" -eq "$((now/60))" ] && [ "$((retry_at%60))" -lt 50 ] &&
+               [ -f "$home/enabled" ] && second=$(read_minute); then
+                case "$second" in
+                    *'"hid_ok":true,"cdc_ok":true'*)
+                        data=$second
+                        observed=$retry_at
+                        ;;
+                esac
+            fi
+            ;;
+    esac
 else
     n=$(cat misses 2>/dev/null || echo 0)
     n=$((n + 1))
@@ -69,6 +89,7 @@ else
     fi
 fi
 if [ -n "$data" ] && [ ! -e "pending/$now.json" ]; then
+    stamp=$(date -u -d "@$observed" +%FT%TZ)
     printf '{"id":"pw-usb-%s","observed_at":"%s",%s\n' "$now" "$stamp" "${data#\{}" > .sample
     mv .sample "pending/$now.json"
 fi

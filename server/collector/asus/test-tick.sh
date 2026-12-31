@@ -11,11 +11,24 @@ export CLOCK_OK=1
 # NTP are prerequisites of the separate hardware test.
 sed -e 's|^home=.*|home=$d|' -e 's|^ram=.*|ram=$d/ram|' \
     -e 's|^now=.*|now=$T|' -e 's|^[ ]*flock .*|:|' -e 's|^if ! mkdir .*|if ! mkdir -p "$ram"; then|' \
+    -e 's/^            sleep 1$/:/' -e 's/^            retry_at=.*/retry_at=$((T+1))/' \
     -e 's/$(nvram get ntp_ready)/$CLOCK_OK/g' tick.sh > "$d/tick"
 ! grep -q '/jffs/\|/tmp/power-watch-usb' "$d/tick" || exit 1
 cat > "$d/reader" <<'READER'
 #!/bin/sh
 [ ! -f ../offline ] || exit 1
+if [ -f ../partial ]; then
+    echo read >> attempts
+    if [ "$(wc -l < attempts)" -gt 1 ]; then
+        case "$(cat ../partial)" in
+            recover) echo '{"metrics":{"battery_soc_pct":49,"output_total_w":44},"extra":{"usb":{"version":1,"hid_ok":true,"cdc_ok":true,"ac_present":true}},"online":true}'; exit 0;;
+            fail) exit 1;;
+            no-hid) echo '{"metrics":{"output_total_w":44},"extra":{"usb":{"version":1,"hid_ok":false,"cdc_ok":true}},"online":true}'; exit 0;;
+        esac
+    fi
+    echo '{"metrics":{"battery_soc_pct":50},"extra":{"usb":{"version":1,"hid_ok":true,"cdc_ok":false,"ac_present":true}},"online":true}'
+    exit 0
+fi
 echo '{"metrics":{"battery_soc_pct":50},"online":true}'
 READER
 cat > "$d/upload" <<'UPLOAD'
@@ -108,6 +121,32 @@ tick ok
 grep -q '"online":true' ram/captured
 test ! -e ram/misses
 test ! -e ram/live-called
+# A missed CDC read gets one chance to recover. Never discard the known HID
+# state for an incomplete retry or report a recovery at the first timestamp.
+for result in recover fail no-hid twice; do
+    echo "$result" > partial
+    : > ram/attempts
+    T=$((T+60))
+    tick ok
+    test "$(wc -l < ram/attempts)" -eq 2
+    count 0
+    grep -q '"ac_present":true' ram/captured
+    if [ "$result" = recover ]; then
+        grep -q '"battery_soc_pct":49,"output_total_w":44' ram/captured
+        grep -q "$(date -u -d "@$((T+1))" +%FT%TZ)" ram/captured
+    else
+        grep -q '"battery_soc_pct":50' ram/captured
+        grep -q '"cdc_ok":false' ram/captured
+        ! grep -q 'output_total_w' ram/captured || exit 1
+        grep -q "$(date -u -d "@$T" +%FT%TZ)" ram/captured
+    fi
+done
+: > ram/attempts
+T=$((T+59))
+tick ok
+test "$(wc -l < ram/attempts)" -eq 1
+T=$((T+1))
+rm partial
 touch live.enabled
 T=$((T+60))
 fail_tick timeout
