@@ -187,19 +187,59 @@ function ingestSample(sample, env, now) {
   };
 }
 
-function fieldsAfterOffline(latest) {
-  const fields = latest?.fields ?? {};
-  return latest?.relay_offline_at ? Object.fromEntries(Object.entries(fields).filter(([, field]) =>
+// MQTT and generic relay reports are patches. Each ASUS USB report is a
+// complete snapshot, even if just one of the two interfaces answered.
+function currentFields(latest) {
+  const all = latest?.fields ?? {};
+  const fields = latest?.relay_offline_at ? Object.fromEntries(Object.entries(all).filter(([, field]) =>
     field.observed_at > latest.relay_offline_at
-  )) : fields;
+  )) : all;
+  const usb = fields['/extra/usb/version'];
+  if (usb?.source !== 'relay' || usb.value !== 1) return fields;
+  if (usb.observation_id !== latest.observation_id || latest.online_observed_at > usb.observed_at) {
+    // A later non-USB report may start a new series of patches. Never
+    // inherit a field from the preceding USB snapshot or older history.
+    return Object.fromEntries(Object.entries(fields).filter(([, field]) =>
+      field.observed_at > usb.observed_at ||
+      (field.observed_at === usb.observed_at && field.observation_id === latest.observation_id &&
+        field.observation_id !== usb.observation_id)));
+  }
+  // Two reports can share observed_at. Use the same winner as the D1
+  // projection, including for the interface and battery presence flags.
+  const snapshot = Object.fromEntries(Object.entries(fields).filter(([, field]) =>
+    field.observation_id === usb.observation_id));
+  const hid = snapshot['/extra/usb/hid_ok']?.value === true;
+  const cdc = snapshot['/extra/usb/cdc_ok']?.value === true;
+  const battery = hid && snapshot['/extra/usb/battery_present']?.value !== false;
+  const direction = snapshot['/metrics/battery_direction']?.value;
+  return Object.fromEntries(Object.entries(snapshot).filter(([path]) => {
+    switch (path) {
+      case '/extra/usb/version':
+      case '/extra/usb/hid_ok':
+      case '/extra/usb/cdc_ok': return true;
+      case '/extra/usb/ac_present':
+      case '/extra/usb/battery_present':
+      case '/extra/usb/status_hex':
+      case '/metrics/grid_present': return hid;
+      case '/metrics/battery_soc_pct': return battery;
+      case '/metrics/battery_direction': return battery && [0, 1, 2].includes(direction);
+      case '/metrics/discharge_remaining_s':
+      case '/metrics/discharge_remaining_min': return battery && direction === 1;
+      case '/metrics/charge_remaining_min': return battery && direction === 2;
+      case '/metrics/battery_power_w': return battery && cdc;
+      default: return cdc;
+    }
+  }));
 }
 
-function stateFor(latest, options, now) {
-  const fields = fieldsAfterOffline(latest);
+function stateFor(latest, options, now, fields = currentFields(latest)) {
   const availabilityAt = latest?.online_observed_at;
   const at = availabilityAt ?? latest?.observed_at;
   const freshness = now - numericTime(availabilityAt);
-  const online = freshness >= 0 && (latest?.online === false || freshness <= FRESH) ? latest.online : null;
+  let online = freshness >= 0 && (latest?.online === false || freshness <= FRESH) ? latest.online : null;
+  const usb = fields['/extra/usb/version'];
+  if (usb?.source === 'relay' && usb.value === 1 && fields['/extra/usb/hid_ok']?.value !== true &&
+      fields['/extra/usb/cdc_ok']?.value !== true) online = false;
   // quota/all can return a cached snapshot with no device observation time.
   // A fresh online status alone cannot establish that its input reading is fresh.
   return normalizeEcoFlow(fields, {...options, now, observedAt: at, online, trustRestGrid: false});
@@ -358,16 +398,18 @@ function pointStream(items, options) {
       online = item.online;
       onlineAt = clock;
     }
-    if (item.online === false) {
-      offlineAt = clock;
+    if (item.online === false) offlineAt = clock;
+    if (item.online === false || (item.source === 'relay' && item.fields['/extra/usb/version'] === 1)) {
       fields = Object.create(null);
     }
     for (const [path, value] of Object.entries(offlineAt && clock <= offlineAt ? {} : item.fields)) {
       const previous = fields[path];
       if (previous?.observed_at === clock && numericTime(previous.received_at) > received) continue;
-      fields[path] = {value, observed_at: clock, received_at: item.received_at, source: item.source};
+      fields[path] = {value, observed_at: clock, received_at: item.received_at, source: item.source,
+        observation_id: item.id};
     }
-    points.push(stateFor({fields, observed_at: clock, online, online_observed_at: onlineAt}, options, numericTime(clock)));
+    points.push(stateFor({fields, observation_id: item.id, observed_at: clock, online,
+      online_observed_at: onlineAt}, options, numericTime(clock)));
   }
   return points;
 }
@@ -392,7 +434,8 @@ async function readViewer(request, env, respond, route) {
 
   if (route === 'telemetry' || route === 'status' || route === 'autonomy') {
     const latest = await getEcoFlowLatest(env.DB, deviceId);
-    const state = stateFor(latest, options, now);
+    const fields = currentFields(latest);
+    const state = stateFor(latest, options, now, fields);
     if (route === 'status') {
       const diagnostics = await readEcoFlowDiagnostics(env.DB, deviceId, {limit: 12});
       return respond({...meta(env), model: relay ? RELAY_MODEL : MODEL,
@@ -403,8 +446,8 @@ async function readViewer(request, env, respond, route) {
         state: viewerState(state, env.ECOFLOW_SERIAL), diagnostics});
     }
     if (route === 'telemetry') {
-      const fields = withoutPrivateFields(fieldsAfterOffline(latest), env.ECOFLOW_SERIAL);
-      const current = Object.fromEntries(Object.entries(fields).filter(([, field]) => {
+      const safe = withoutPrivateFields(fields, env.ECOFLOW_SERIAL);
+      const current = Object.fromEntries(Object.entries(safe).filter(([, field]) => {
         const age = now - numericTime(field.observed_at);
         return state.quality.fresh && age >= 0 && age <= FRESH;
       }));

@@ -20,7 +20,8 @@ export function pushMessage(p,event,prefs,now=Date.now()) {
     title=(start?'🔴 Вимкнуть ':'🟢 Увімкнуть ')+atTime(start?context?.start_utc:context?.end_utc,now);
     if(start&&context?.end_utc)body='До '+when(context.end_utc,now);
   } else if(p.category==='sensor') {
-    title=p.notification_key.startsWith('stale:ecoflow-usb:')?'📡 Немає даних EcoFlow':'📡 Немає даних Sensor';
+    title=p.notification_key.startsWith('stale:ecoflow-usb:ac:')?'📡 Немає даних про мережу':
+      p.notification_key.startsWith('stale:ecoflow-usb:')?'📡 Немає даних EcoFlow':'📡 Немає даних Sensor';
   } else if(p.category==='test') {
     title='🔔 Тест push';
     body='Тестове сповіщення';

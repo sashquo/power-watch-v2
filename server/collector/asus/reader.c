@@ -11,6 +11,7 @@ typedef uint8_t byte;
 enum { MAX_FRAME = 2048 };
 struct hid {
     unsigned status, soc, minutes;
+    bool soc_valid, runtime_valid;
 };
 struct cdc {
     unsigned seen;
@@ -26,9 +27,24 @@ static uint32_t le32(const byte *p) {
     return le16(p) | ((uint32_t)le16(p + 2) << 16);
 }
 
-static bool parse_hid(struct hid *h, const byte status[3], const byte soc[2], const byte runtime[3]) {
-    if (status[0] != 7 || soc[0] != 12 || runtime[0] != 13 || soc[1] > 100) return false;
-    *h = (struct hid){le16(status + 1), soc[1], le16(runtime + 1)};
+/* A NULL report represents an incomplete or failed transfer. Only 07 is
+ * required to establish AC presence. A reported zero is a valid reading. */
+static bool parse_hid(struct hid *h, const byte *status, const byte *soc, const byte *runtime) {
+    *h = (struct hid){0};
+    if (!status || status[0] != 7) return false;
+    h->status = le16(status + 1);
+    if (!(h->status & 8)) return true;
+    if (soc && soc[0] == 12 && soc[1] <= 100) {
+        h->soc = soc[1];
+        h->soc_valid = true;
+    }
+    if ((h->status & 3) == 2 && runtime && runtime[0] == 13) {
+        unsigned minutes = le16(runtime + 1);
+        if (minutes <= 7*24*60) {
+            h->minutes = minutes;
+            h->runtime_valid = true;
+        }
+    }
     return true;
 }
 
@@ -133,22 +149,26 @@ static const char *boolean(bool b) {
     return b ? "true" : "false";
 }
 
-static void field(const char *sep, const char *key, unsigned value, bool scaled) {
-    printf("%s\"%s\":%u",sep,key,scaled ? value / 1000 : value);
-    if (scaled && value % 1000) printf(".%03u",value % 1000);
+static void field(FILE *out, const char *sep, const char *key, unsigned value, bool scaled) {
+    fprintf(out,"%s\"%s\":%u",sep,key,scaled ? value / 1000 : value);
+    if (scaled && value % 1000) fprintf(out,".%03u",value % 1000);
 }
 
-static int emit(const struct hid *h, const struct cdc *c) {
+static int emit(FILE *out, const struct hid *h, const struct cdc *c) {
     if (!h && !c) return 1;
-    printf("{\"metrics\":{");
-    if (h) {
+    fputs("{\"metrics\":{",out);
+    const char *sep = "";
+    if (h && (h->status & 8)) {
         unsigned dir = h->status & 3;
-        printf("\"battery_soc_pct\":%u", h->soc);
-        if ((h->status & 8) && dir != 3) {
-            printf(",\"battery_direction\":%u", (unsigned[]){0,2,1}[dir]);
-            /* The station reports minutes. Relay rejects ETAs over seven days. */
-            if (dir == 2 && h->minutes <= 7*24*60)
-                printf(",\"discharge_remaining_min\":%u", h->minutes);
+        if (h->soc_valid) {
+            field(out,sep,"battery_soc_pct",h->soc,false);
+            sep = ",";
+        }
+        if (dir != 3) {
+            field(out,sep,"battery_direction",(unsigned[]){0,2,1}[dir],false);
+            sep = ",";
+            if (dir == 2 && h->runtime_valid)
+                field(out,sep,"discharge_remaining_min",h->minutes,false);
         }
     }
     if (c) {
@@ -156,18 +176,18 @@ static int emit(const struct hid *h, const struct cdc *c) {
             [4]="battery_temperature_c", [9]="ac_input_w", [14]="ac_output_w",
             [15]="ac_output_frequency_hz", [16]="dc_output_w"
         };
-        field(h ? "," : "","output_total_w",c->value[7],true);
-        field(",","input_total_w",c->value[8],true);
+        field(out,sep,"output_total_w",c->value[7],true);
+        field(out,",","input_total_w",c->value[8],true);
         for (unsigned i = 0; i < 19; ++i)
-            if (names[i] && has(c,i)) field(",",names[i],c->value[i],i != 4 && i != 15);
+            if (names[i] && has(c,i)) field(out,",",names[i],c->value[i],i != 4 && i != 15);
         if (has(c,17) && has(c,18))
-            field(",","usb_output_w",c->value[17]+c->value[18],true);
+            field(out,",","usb_output_w",c->value[17]+c->value[18],true);
     }
-    printf("},\"extra\":{\"usb\":{\"version\":1,\"hid_ok\":%s,\"cdc_ok\":%s",
-           boolean(h != NULL), boolean(c != NULL));
+    fprintf(out,"},\"extra\":{\"usb\":{\"version\":1,\"hid_ok\":%s,\"cdc_ok\":%s",
+            boolean(h != NULL), boolean(c != NULL));
     if (h) {
-        printf(",\"ac_present\":%s,\"battery_present\":%s,\"status_hex\":\"07%02x%02x\"",
-               boolean(h->status & 4), boolean(h->status & 8), h->status & 255, h->status >> 8);
+        fprintf(out,",\"ac_present\":%s,\"battery_present\":%s,\"status_hex\":\"07%02x%02x\"",
+                boolean(h->status & 4), boolean(h->status & 8), h->status & 255, h->status >> 8);
     }
     if (c) {
         static const char *const names[24] = {
@@ -175,13 +195,13 @@ static int emit(const struct hid *h, const struct cdc *c) {
             [12]="solar_input_w", [13]="nominal_w_raw", [17]="usb_a_output_w",
             [18]="usb_c_output_w", [23]="charge_time_word_raw"
         };
-        if (has(c,4)) printf(",\"station_c\":%u", c->station_c);
+        if (has(c,4)) fprintf(out,",\"station_c\":%u", c->station_c);
         for (unsigned i = 0; i < 24; ++i)
             if (names[i] && has(c,i))
-                field(",",names[i],c->value[i],i == 11 || i == 12 || i == 17 || i == 18);
+                field(out,",",names[i],c->value[i],i == 11 || i == 12 || i == 17 || i == 18);
     }
-    puts("}},\"online\":true}");
-    return fflush(stdout) || ferror(stdout);
+    fputs("}},\"online\":true}\n",out);
+    return fflush(out) || ferror(out);
 }
 
 #ifndef READER_TEST
@@ -334,12 +354,13 @@ static bool read_hid(int fd, struct hid *result) {
         0xb1,0xa3,0x09,0x65,0x81,0xa3,0x09,0x65,0xb1,0xa3,0x95,0x02,0x81,0x01,0xb1,0x01,
         0xc0,0xc0,0xc0,
     };
-    return get(fd,0x81,6,0x2200,sizeof buf,buf) == sizeof expected &&
-           !memcmp(buf,expected,sizeof expected) &&
-           get(fd,0xa1,1,0x0307,3,status) == 3 &&
-           get(fd,0xa1,1,0x030c,2,soc) == 2 &&
-           get(fd,0xa1,1,0x030d,3,runtime) == 3 &&
-           parse_hid(result,status,soc,runtime);
+    if (get(fd,0x81,6,0x2200,sizeof buf,buf) != sizeof expected ||
+        memcmp(buf,expected,sizeof expected) ||
+        get(fd,0xa1,1,0x0307,3,status) != 3 || status[0] != 7) return false;
+    bool got_soc = (status[1] & 8) && get(fd,0xa1,1,0x030c,2,soc) == 2;
+    bool got_runtime = (status[1] & 8) && (status[1] & 3) == 2 &&
+                       get(fd,0xa1,1,0x030d,3,runtime) == 3;
+    return parse_hid(result,status,got_soc ? soc : NULL,got_runtime ? runtime : NULL);
 }
 
 static bool hid_sample(int dev, int iface, struct hid *result) {
@@ -499,6 +520,6 @@ int main(int argc, char **argv) {
     close(dev);
     alarm(0);
     if (stopped) return 1;
-    return emit(hid_ok ? &h : NULL, cdc_ok ? &c : NULL);
+    return emit(stdout,hid_ok ? &h : NULL, cdc_ok ? &c : NULL);
 }
 #endif

@@ -177,8 +177,18 @@
     },
     "/v1/events": {
       "get": {
-        "summary": "Cursor-paginated raw sensor history",
+        "summary": "Cursor-paginated event history excluding invalidated AC observations",
         "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "description": "Optional historical source. Defaults to the selected device, or the Android sources if none is selected.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+            }
+          },
           {
             "name": "limit",
             "in": "query",

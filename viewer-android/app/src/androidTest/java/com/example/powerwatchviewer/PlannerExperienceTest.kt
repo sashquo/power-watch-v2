@@ -25,20 +25,23 @@ class PlannerExperienceTest {
         revealStudio(".eta")
     }
 
-    @Test fun tapsKeepBothPublishedDaysInlineWithoutOpeningASheet() {
+    @Test fun tapsKeepRingAndEventsWithoutDuplicateScheduleOrSheet() {
         compose.showStudio(scenario(), width = 360)
         studioExcludes("Найближчі години", "Деталі дня")
         studioCount(".dial[role=button],.upcoming[role=button],.upcoming [role=button]", 0)
-        studioCount(".plan-day", 2)
-        for (selector in listOf(".dial",".ev:first-child",".ev:last-child",".plan-day")) {
+        assertCompactSchedule()
+        assertEquals("true", studioEval("!!document.querySelector('.dial path[stroke-dasharray]')"))
+        for (selector in listOf(".dial",".ev:first-child",".ev:last-child")) {
             revealStudio(selector)
             studioGesture(selector)
             compose.waitForIdle()
             compose.onNodeWithText("Сьогодні").assertDoesNotExist()
             compose.onNodeWithText("Завтра").assertDoesNotExist()
         }
-        assertTrue(studioText(".plan-day").contains("15:00–17:00"))
-        assertTrue(studioText(".plan-day:last-child").contains("01:00–03:00"))
+        assertCompactSchedule()
+        assertEquals("15:00", studioText(".ev .t"))
+        assertEquals("17:00", studioText(".ev:last-child .t"))
+        studioExcludes("Сьогодні", "15:00–17:00", "01:00–03:00")
         studioEval("window.scrollTo(0,0)")
         waitStudio("scrollY === 0")
         studioGesture(".dial", slide = -155)
@@ -89,18 +92,15 @@ class PlannerExperienceTest {
             .put(StudioFixtures.slot(180, 360)).put(StudioFixtures.slot(1980, 2160)))
         val updates = mutableStateOf(listOf(revision(60, offset = -1), revision(null, offset = 1)))
         compose.setContent { ViewerScreen(base.copy(changes = updates.value), null, now = StudioFixtures.now) }
-        waitStudio("document.querySelectorAll('.plan-day').length===2")
+        waitStudio("document.querySelectorAll('.upcoming .ev').length===2")
         studioCount(".chg", 0)
-        assertEquals("Сьогодні", studioText(".plan-day strong"))
-        assertEquals("Завтра", studioText(".plan-day:last-child strong"))
-        assertEquals("09:00–12:00", studioText(".plan-day:last-child .periods"))
-        assertEquals("03:00–06:00", studioText(".periods b"))
-        assertEquals("07:30–11:30", studioText(".periods b:nth-child(2)"))
-        studioCount(".plan-track", 0)
-        assertEquals("true", studioEval("[...document.querySelectorAll('.plan-day')].every(d=>getComputedStyle(d).borderBottomWidth==='0px')"))
-        studioCount(".events .ev", 2)
-        studioExcludes("Вчора", "Усі")
-        revealStudio(".plan-day")
+        assertCompactSchedule()
+        assertEquals("09:00", studioText(".ev .t"))
+        assertEquals("12:00", studioText(".ev:last-child .t"))
+        assertEquals("Завтра", studioText(".ev .s"))
+        assertEquals("Завтра", studioText(".ev:last-child .s"))
+        studioExcludes("Вчора", "Сьогодні", "Усі", "03:00–06:00", "07:30–11:30", "09:00–12:00")
+        revealStudio(".upcoming")
         studioCapture("v17-schedule")
 
         compose.runOnIdle { updates.value = listOf(revision(30), revision(null, offset = 1)) }
@@ -110,6 +110,7 @@ class PlannerExperienceTest {
         compose.runOnIdle { updates.value = listOf(revision(30), revision(-45, offset = 1)) }
         compose.waitForIdle()
         waitStudio("document.querySelectorAll('.ch').length===2")
+        assertCompactSchedule()
         assertEquals("Завтра · −45 хв", studioText(".ch:last-child .diff"))
         assertEquals("Дані сенсора", studioText(".sensor-readings h2"))
         revealStudio(".chg")

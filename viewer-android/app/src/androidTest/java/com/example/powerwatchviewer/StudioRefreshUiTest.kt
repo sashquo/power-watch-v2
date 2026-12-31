@@ -124,6 +124,159 @@ class StudioRefreshUiTest {
         assertEquals("0", studioEval("document.querySelectorAll('.plot input,.chartHead output,.plot .point').length"))
     }
 
+    @Test fun mainsPresentAtFullChargeClearsOneMinuteDischargeDespiteOutputLoad() {
+        val state = ViewerState(connected = true, status = JSONObject().put("primary_device_id", "ecoflow-usb"))
+        val start = Instant.parse("2026-12-30T08:15:00Z")
+        fun payload(acPresent: Boolean): String {
+            val now = if (acPresent) start.plusSeconds(1) else start
+            val packet = reading(true).put("as_of", now.toString())
+            packet.getJSONArray("items").getJSONObject(0)
+                .put("observed_at", now.toString()).put("ac_present", acPresent)
+                .put("battery_soc_pct", 100).put("battery_direction", 1)
+                .put("input_total_w", 0).put("output_total_w", 35)
+                .put("discharge_remaining_min", 1)
+            val energy = projectStudioEnergy(packet, now)
+            val ac = studioAcInput(energy, now.toEpochMilli())
+            return studioDay(state, now.toEpochMilli(), ac, hasUsbObservation = true)
+                .put("palette", 0).put("energy", energy).toString()
+        }
+        val data = mutableStateOf(payload(acPresent = false))
+        compose.setContent { StudioDashboard(data.value, 0, {}, {}) }
+        waitStudio("document.querySelector('.budget .readings>div:last-child strong')?.innerText.trim()==='1 хв'")
+        assertEquals("Світла немає", studioText(".status"))
+        studioCount(".battery-end", 1)
+
+        compose.runOnIdle { data.value = payload(acPresent = true) }
+        compose.waitForIdle()
+        waitStudio("document.querySelector('.app')?.dataset.state==='on'")
+        assertEquals("Світло є", studioText(".status"))
+        assertEquals("100%", studioText(".battery strong"))
+        assertEquals("Повний заряд", studioText(".battery span:last-child"))
+        studioCount(".readings>div", 2)
+        assertEquals("Вхід", studioText(".readings>div:first-child>span"))
+        assertEquals("0 Вт", studioText(".readings>div:first-child strong"))
+        assertEquals("Вихід", studioText(".readings>div:last-child>span"))
+        assertEquals("35 Вт", studioText(".readings>div:last-child strong"))
+        studioExcludes("Вистачить на", "Розряд")
+        studioCount(".budget,.battery-end,.forecast", 0)
+        assertEquals("false", studioEval("document.querySelector('.dial svg').getAttribute('aria-label').includes('Заряду орієнтовно до')"))
+    }
+
+    @Test fun batteryCanvasRecoversWhenTheFirstFrameHasNoComputedColor() {
+        val at = Instant.parse("2026-12-31T06:16:02Z")
+        val state = ViewerState(connected = true, status = JSONObject().put("primary_device_id","ecoflow-usb"))
+        val model = studioDay(state, at.toEpochMilli(), false, hasUsbObservation = true).put("palette", 0)
+        val data = mutableStateOf(model.put("energy", projectStudioEnergy(JSONObject(), at)).toString())
+        compose.setContent { StudioDashboard(data.value, 0, {}, {}) }
+        waitStudio()
+        studioCount("canvas.water", 0)
+        studioEval("""(()=>{
+            const computed = window.getComputedStyle.bind(window);
+            window.getComputedStyle = (node, ...args) => {
+                if (node.matches('canvas.water')) {
+                    window.getComputedStyle = computed;
+                    window.missedFrame = true;
+                    return {color:''};
+                }
+                return computed(node, ...args);
+            };
+        })()""")
+        val packet = reading(true).put("as_of", at.toString())
+        packet.getJSONArray("items").getJSONObject(0).put("observed_at", at.toString())
+            .put("battery_soc_pct", 94).put("input_total_w", 0).put("output_total_w", 20)
+        val fresh = projectStudioEnergy(packet, at)
+        assertEquals(94, fresh.getJSONObject("current").getInt("battery_soc_pct"))
+        compose.runOnIdle { data.value = model.put("energy", fresh).toString() }
+        compose.waitForIdle()
+        waitStudio("document.querySelector('.battery strong')?.textContent==='94%'")
+        waitStudio("window.missedFrame && document.querySelector('canvas.water')?.getContext('2d').getImageData(200,340,1,1).data[3]>0")
+        assertEquals("94%", studioText(".battery strong"))
+        compose.runOnIdle { data.value = model.put("energy", projectStudioEnergy(JSONObject(), at)).toString() }
+        compose.waitForIdle()
+        waitStudio("!document.querySelector('canvas.water')")
+    }
+
+    @Test fun zeroWattDirectionChangesKeepIdleChartUntilLoadThenMainsReturns() {
+        // Synthetic replay of the 07:30 Kyiv sequence followed by two control readings.
+        val start = java.time.LocalDate.of(2026, 12, 31).atTime(7, 30).atZone(Kyiv).toInstant()
+        val restoration = start.plusSeconds(330 * 60L)
+        val state = ViewerState(connected = true, status = JSONObject().put("primary_device_id", "ecoflow-usb"))
+        fun payload(second: Int, direction: Int, output: Int, mains: Boolean): String {
+            val now = start.plusSeconds(second.toLong())
+            val packet = reading(true).put("as_of", now.toString())
+            val idle = packet.getJSONArray("items").getJSONObject(0)
+                .put("battery_soc_pct", 98).put("battery_temperature_c", 32)
+                .put("input_total_w", 0).put("output_total_w", 0).put("battery_direction", 0)
+            val history = JSONArray((30 downTo 1).map { minute ->
+                JSONObject(idle.toString()).put("observed_at", start.minusSeconds(minute * 60L).toString())
+            })
+            val sample = idle.put("observed_at", now.toString()).put("ac_present", mains)
+                .put("output_total_w", output).put("battery_direction", direction)
+                .put("discharge_remaining_min", if (output == 0) 43 * 60 + 29 else 480)
+            val energy = projectStudioEnergy(packet.put("items", history.put(sample)), now)
+            val ac = studioAcInput(energy, now.toEpochMilli())
+            val day = studioDay(state, now.toEpochMilli(), ac, hasUsbObservation = true)
+                .put("palette", 0).put("energy", energy)
+            if (!mains) {
+                day.put("schedule", true).put("planMatches", true)
+                    .put("eta", 330).put("etaClock", "13:00").put("etaAtMs", restoration.toEpochMilli())
+                day.getJSONArray("events").getJSONObject(0)
+                    .put("kind", "on").put("label", "Відновлення").put("time", "13:00")
+            }
+            return day.toString()
+        }
+        val data = mutableStateOf(payload(0, 0, 0, false))
+        compose.setContent { StudioDashboard(data.value, 0, {}, {}) }
+        waitStudio("document.querySelector('footer time')?.textContent==='07:30:00' && " +
+            "document.querySelector('.plot') && document.fonts.status==='loaded'")
+        tapStudio(".tabs button:last-child")
+        waitStudio("document.querySelector('.averages')?.textContent.includes('Зміна заряду')")
+        val plotTop = "document.querySelector('.plot').getBoundingClientRect().top"
+        val initialTop = studioEval(plotTop).toDouble()
+        fun update(second: Int, direction: Int, output: Int = 0, mains: Boolean = false) {
+            val next = payload(second, direction, output, mains)
+            compose.runOnIdle { data.value = next }
+            compose.waitForIdle()
+            val clock = "07:30:" + second.toString().padStart(2, '0')
+            waitStudio("document.querySelector('footer time')?.textContent==='$clock'")
+            assertEquals("98%", studioText(".battery strong"))
+            assertEquals("true", studioEval("document.querySelector('.tabs button:last-child').getAttribute('aria-pressed')"))
+            assertEquals("Зміна заряду", studioText(".averages span"))
+        }
+        fun assertIdle() {
+            assertEquals("Світла немає", studioText(".status"))
+            assertEquals("Очікування", studioText(".battery span:last-child"))
+            assertEquals("32°C", studioText(".temp"))
+            assertEquals("5 год 30 хв", studioText(".eta b"))
+            assertEquals("13:00", studioText(".ev .t"))
+            assertEquals("Вхід", studioText(".readings>div:first-child>span"))
+            assertEquals("Вихід", studioText(".readings>div:last-child>span"))
+            assertEquals("0 Вт", studioText(".readings>div:first-child strong"))
+            assertEquals("0 Вт", studioText(".readings>div:last-child strong"))
+            studioExcludes("Вистачить на", "Розряд", "43 год 29 хв")
+            studioCount(".budget,.forecast,.battery-end", 0)
+            assertEquals(initialTop, studioEval(plotTop).toDouble(), 1.0)
+        }
+        assertIdle()
+        for (second in 1..4) {
+            update(second, direction = second % 2)
+            assertIdle()
+        }
+        update(5, direction = 1, output = 200)
+        assertEquals("Розряд", studioText(".battery span:last-child"))
+        assertEquals("200 Вт", studioText(".budget .readings strong"))
+        assertEquals("8 год 00 хв", studioText(".runtime>div:last-child strong"))
+        studioCount(".battery-end", 1)
+        assertEquals("О 13:00 за 200 Вт", studioText(".forecast>div:first-child span"))
+        assertEquals("Можна додати", studioText(".forecast>div:last-child span"))
+        assertEquals("93 Вт → ≈1%", studioText(".forecast>div:last-child b"))
+        update(6, direction = 1, output = 200, mains = true)
+        assertEquals("Світло є", studioText(".status"))
+        assertEquals("200 Вт", studioText(".readings>div:last-child strong"))
+        studioExcludes("Вистачить на", "Розряд")
+        studioCount(".budget,.forecast,.battery-end", 0)
+    }
+
     @Test fun pairedValuesFitAcrossStationModesAndIncludeExactMinutes() {
         val state = ViewerState(connected = true, status = JSONObject().put("primary_device_id","ecoflow-usb"))
         val now = Instant.parse("2026-12-30T08:15:00Z")

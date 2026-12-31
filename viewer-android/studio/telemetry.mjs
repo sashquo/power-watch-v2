@@ -15,20 +15,43 @@ export function kyivFormatter(seconds, Formatter = Intl.DateTimeFormat) {
 const minuteClock = kyivFormatter(false);
 const kyivTime = kyivFormatter(true);
 
-export function liveMode(energy) {
-  const sample = energy?.fresh === true ? energy.current : null;
-  const soc = sample?.battery_soc_pct;
+// The HID direction can alternate as the station powers its own electronics.
+// Only measured zeros count. A missing CDC report is not a zero-watt reading.
+function noExternalFlow(sample) {
+  return sample?.cdc_ok === true && sample.input_total_w === 0 && sample.output_total_w === 0;
+}
+
+// A USB accessory can draw power while mains is present. Use the same
+// evidence for the sphere, the duration, the budget and the dial marker.
+function onBackup(sample, state) {
+  return state === 'off' && sample?.online === true && sample.hid_ok === true &&
+    sample.ac_present === false && sample.battery_direction === 1 &&
+    Number.isFinite(sample.battery_soc_pct) && !(sample.cdc_ok === true && sample.output_total_w === 0);
+}
+
+export function liveMode(energy, state) {
+  const sample = energy?.fresh === true && energy.current?.online === true ? energy.current : null;
+  const soc = sample?.hid_ok === true ? sample.battery_soc_pct : null;
   const telemetry = Number.isFinite(soc);
-  const mode = !telemetry ? -1 : sample.battery_direction === 1 ? 0 :
-    sample.battery_direction === 2 ? 1 : sample.battery_direction === 0 ? (soc===100 ? 3 : 2) : -1;
-  return {mode, telemetry, soc, load:sample?.output_total_w ?? null, sample};
+  const load = sample?.cdc_ok === true ? sample.output_total_w ?? null : null;
+  let mode = -1;
+  if (telemetry) {
+    if (onBackup(sample, state)) mode = 0;
+    else if (soc === 100) mode = 3;
+    else if (noExternalFlow(sample) && sample.battery_direction != null) mode = 2;
+    else if (sample.battery_direction === 2) mode = 1;
+    else if (load > 0 && (sample.battery_direction === 1 ||
+        (sample.battery_direction === 0 && sample.ac_present === true))) mode = 4;
+    else if (sample.battery_direction === 0) mode = 2;
+  }
+  return {mode, telemetry, soc, load, sample};
 }
 
 // Position the estimate on the same Kyiv civil clock as the schedule. Add
 // elapsed minutes before converting to local time so DST changes are respected.
-export function batteryEnd(energy) {
+export function batteryEnd(energy, state) {
   const sample = energy?.fresh === true ? energy.current : null;
-  if (!sample?.online || !sample.hid_ok || sample.battery_direction !== 1) return null;
+  if (!onBackup(sample, state)) return null;
   const minutes = sample.discharge_remaining_min;
   const at = Date.parse(sample.observed_at);
   if (!Number.isFinite(at) || !Number.isInteger(minutes) || minutes <= 0 || minutes > 10080) return null;
@@ -48,24 +71,69 @@ export function energyDuration(minutes) {
 export const liquidMode = mode => mode === 0 || mode === 1 ? mode : 2;
 export const maxPower = 3000;
 
-// The v17 estimate assumes a constant load and 12 W of station overhead.
-// Above the design limit the estimate must never suggest adding power.
+// CDC reports milliwatts. Keep sub-watt readings distinct from a measured
+// zero and round larger values only at the final display boundary.
+export function displayWatts(value) {
+  if (!Number.isFinite(value)) return '—';
+  return value > 0 && value < 1
+    ? String(Number(value.toFixed(3))).replace('.', ',')
+    : String(Math.round(value));
+}
+
+// The target is one percentage point of full charge. HID supplies runtime
+// at the current load. Do not extrapolate more Wh than this single pack
+// can contain when a new load arrives before the runtime has caught up.
+export const reservePct = 1;
+const nominalWh = 2048;
+const overheadW = 12; // v17 model assumption, not a measured accessory load
 export function loadBudget(load, soc, minutes, runtime) {
   if (![load, soc, minutes, runtime].every(Number.isFinite) ||
-      load < 0 || soc < 0 || soc > 100 || minutes <= 0 || runtime <= 0) return null;
-  const idle = 12;
-  const limit = Math.min(maxPower, Math.floor(runtime * (load + idle) / minutes - idle));
+      load <= 0 || soc <= 0 || soc > 100 || minutes <= 0 || runtime <= 0 || runtime > 10080) return null;
+  const draw = load + overheadW;
+  const wattMinutes = Math.min(runtime * draw, nominalWh * 60 * soc / 100);
+  const usable = wattMinutes * (soc - reservePct) / soc;
+  const ceiling = Math.min(maxPower, usable / minutes - overheadW);
+  // Round additions down and required reductions up. Do not suggest a
+  // negative output if even standby would eat into the target reserve.
+  const delta = ceiling < 0 ? null : Math.max(-load, Math.floor(ceiling - load));
+  const project = watts => Math.max(0, soc * (1 - (watts + overheadW) * minutes / wattMinutes));
+  const deficit = Math.max(0, minutes - wattMinutes / draw);
   return {
-    short: minutes > runtime,
-    remaining: Math.max(0, Math.min(soc, soc * (1 - minutes / runtime))),
-    delta: limit < 0 ? null : Math.floor(limit - load)
+    short: deficit > 0,
+    deficit: Math.ceil(deficit),
+    remaining: project(load),
+    delta,
+    adjusted: delta == null ? null : project(load + delta),
+    capped: ceiling === maxPower
   };
 }
 
-export function budgetAction(delta) {
-  if (delta == null) return 'Навіть без навантаження не вистачить';
-  if (delta === 0) return 'Без запасу';
+export function restorationMinutes(day, sample) {
+  const next = day?.events?.[0];
+  if (day?.state !== 'off' || !day.etaClock || !(day.eta > 0) || day.schedule !== true ||
+      day.planMatches !== true || day.saved || day.waiting || day.emergency ||
+      next?.kind !== 'on' || next.saved || next.approximate || next.time !== day.etaClock ||
+      !onBackup(sample, day.state) || sample.cdc_ok !== true || sample.input_total_w !== 0 ||
+      !Number.isFinite(sample.output_total_w) || sample.output_total_w <= 0) return null;
+  return minutesFromObservation(day.etaAtMs, sample);
+}
+
+// Compare both durations from the same instant, including across midnight
+// and clock changes. The visible countdown is rounded and may be newer.
+export function minutesFromObservation(etaAtMs, sample) {
+  const at = Date.parse(sample?.observed_at);
+  if (!Number.isFinite(etaAtMs) || !Number.isFinite(at) || etaAtMs <= at) return null;
+  return (etaAtMs - at) / 60000;
+}
+
+export function budgetAction(delta, capped = false) {
+  if (delta == null) return 'Резерв '+reservePct+'% недосяжний';
+  if (delta === 0) return capped ? 'Ліміт '+maxPower+' Вт' : 'Без запасу';
   return delta < 0 ? 'Зменшити на' : 'Можна додати';
+}
+
+export function projectedCharge(pct) {
+  return pct > 0 && pct < 1 - 1e-9 ? 'менше 1%' : '≈' + Math.round(pct) + '%';
 }
 
 // Keep minutes with no reading empty, including failures of just one of the USB interfaces.
@@ -132,17 +200,11 @@ export function dayNotice(d) {
   if (d.waiting) return 'Очікуємо на графік';
   if (d.saved) return 'Збережений графік';
   if (!d.schedule) return d.syncError?'Не вдалося оновити графік':'Очікуємо на графік';
+  if (d.planMatches === false) return 'Поза графіком';
   if (d.days?.[0]?.status==='NoOutages') return 'Без планових відключень';
-  if (d.state==='unknown' || d.events?.some(e=>e.time!=='—')) return 'За графіком';
+  if (d.planMatches !== true) return 'Графік опубліковано';
+  if (d.events?.some(e=>e.time!=='—')) return 'За графіком';
   return 'Без змін за графіком';
-}
-
-export function planLabel(day) {
-  if (day.status==='EmergencyShutdowns') return 'Екстрені відключення';
-  if (day.status==='WaitingForSchedule') return 'Ще не опубліковано';
-  if (day.status==='NoOutages') return 'Без відключень';
-  if (day.windows?.length) return '';
-  return 'Ще не опубліковано';
 }
 
 export function readingTime(sample) {

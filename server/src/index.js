@@ -13,7 +13,7 @@ import {plannedReminders} from './reminders.js';
 import {providerPayload,providerName} from './provider.js';
 import {canonicalPlan} from './change-math.js';
 import {refreshEnergy} from './energy.js';
-import {cancelInvalidPlanned,deliveryAllowed,currentSensorState,confirmedTransitionAt} from './notification-policy.js';
+import {cancelInvalidPlanned,deliveryAllowed,currentSensorState,confirmedTransitionAt,staleNoticeKey} from './notification-policy.js';
 import {ecoFlowRoute, runEcoFlowCron} from './ecoflow-service.js';
 import {studioRoute} from './ecoflow-studio.js';
 
@@ -116,7 +116,7 @@ async function status(env) {
       const since=state?await confirmedTransitionAt(env,d):null;
       return {device_id:d.device_id,...(primary?{fresh_for_s:GRID_TTL}:{}),last_known_state:d.last_known_state,
         effective_state:state??'UNKNOWN',current_state_since:since,
-        last_observed_at:d.last_observed_at,last_received_at:d.last_received_at,last_transition_at:d.last_transition_at,
+        last_observed_at:d.last_observed_at,last_received_at:d.last_received_at,last_transition_at:primary?since:d.last_transition_at,
         last_confirmed_restoration_at:state==='POWER_ON'?since:null,battery_percent:d.battery_percent};
     })),
     schedule: schedule ? {state:scheduleState, group:schedule.group_id, last_fetched_at:schedule.fetched_at,
@@ -186,11 +186,17 @@ async function performCron(env) {
     }
   }
   // Actual alerts are emitted only by Sensor transitions, never plan deviations.
-  const staleThreshold = new Date(Date.now()-(gridPrimary(env)?GRID_TTL:900)*1000).toISOString();
-  const stale = await env.DB.prepare(`SELECT * FROM device_state WHERE last_observed_at<? AND stale_notified=0 AND device_id${selectedDevice(env)?'=':'<>'}?`).bind(staleThreshold,selectedDevice(env)??GRID_ID).all();
+  const station=gridPrimary(env);
+  const staleThreshold = new Date(Date.now()-(station?GRID_TTL:900)*1000).toISOString();
+  const stale = await env.DB.prepare(`SELECT * FROM device_state
+    WHERE (last_observed_at<?${station?" OR last_known_state='UNKNOWN'":''})
+      AND stale_notified=0 AND device_id${selectedDevice(env)?'=':'<>'}?`).bind(staleThreshold,selectedDevice(env)??GRID_ID).all();
   for (const d of stale.results ?? []) {
-    await enqueueNotification(env, `stale:${d.device_id}:${d.last_received_at}`, gridPrimary(env)?'Немає даних EcoFlow':'Немає даних Sensor', 'sensor');
-    await env.DB.prepare('UPDATE device_state SET stale_notified=1 WHERE device_id=? AND last_observed_at=?').bind(d.device_id,d.last_observed_at).run();
+    const key=await staleNoticeKey(env,d);
+    if(!key)continue;
+    const missingAC=key.startsWith(`stale:${GRID_ID}:ac:`);
+    await enqueueNotification(env,key,missingAC?'Немає даних про мережу':station?'Немає даних EcoFlow':'Немає даних Sensor','sensor');
+    await env.DB.prepare('UPDATE device_state SET stale_notified=1 WHERE device_id=? AND last_observed_at=? AND last_known_state=?').bind(d.device_id,d.last_observed_at,d.last_known_state).run();
   }
   // Retry queued Telegram notifications after short outage.
   await env.DB.prepare("UPDATE notification_log SET canceled_at=? WHERE category IN ('planned_start','planned_end') AND notification_key LIKE 'reminder:%' AND canceled_at IS NULL AND (?=0 OR revision<>?)").bind(nowIso(),fresh?1:0,meta?.revision??'').run();

@@ -142,11 +142,17 @@ private fun liveClock(): Long {
             val energy = rememberStudioEnergy(model?.repository, s, refreshKey)
             // The dashboard clock ticks every 15 s. Compare live HID readings against
             // the current instant so a new sample is not mistaken for future data.
-            val primary = s.status?.optString("primary_device_id") == "ecoflow-usb"
-            val acPresent = remember(energy, now, primary) { studioAcInput(energy, System.currentTimeMillis(), primary) }
+            val acPresent = remember(energy, now) { studioAcInput(energy, System.currentTimeMillis()) }
+            val usbTime = (energy.opt("observedAtMs") as? Number)?.toLong()
+            // Once the rapid feed is newer, its individual timestamps do
+            // not change source precedence or require rebuilding the plan.
+            val statusTime = remember(s.status) { timestamp(primaryGridDevice(s.status)?.optString("last_observed_at")) }
+            val order = if (usbTime != null && statusTime != null) usbTime.compareTo(statusTime) else null
             val acDay = energy.optJSONObject("acDay")
             val hasUsb = energy.optBoolean("observed")
-            val dashboard = remember(s, now, acPresent, acDay, hasUsb) { studioDay(s, now, acPresent, acDay, hasUsb) }
+            val dashboard = remember(s, now, acPresent, acDay, hasUsb, order) {
+                studioDay(s, now, acPresent, acDay, hasUsb, usbTime)
+            }
             val data = remember(dashboard, palette, energy) {
                 // Fast watt updates must not recompute the entire plan or mutate a remembered model.
                 JSONObject(dashboard, dashboard.keys().asSequence().toList().toTypedArray())

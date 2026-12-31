@@ -4,6 +4,9 @@
 .readings svg,.forecast svg,.averages svg{color:var(--power);flex-shrink:0}
 .readings>div:last-child{color:var(--power)}
 .readings strong small{font-size:.54em;letter-spacing:0;font-weight:450}
+.forecast>div>span{min-width:0;line-height:1.22;text-wrap:balance}
+.forecast>div:last-child b{font-size:clamp(13px,4.5cqw,16px);letter-spacing:-.025em}
+@container (max-width:315px){.forecast>div>svg{display:none}.forecast>div>span{font-size:13px}}
 .forecast{margin-top:13px;background:color-mix(in srgb,var(--power) 6%,transparent);border-radius:16px;padding:7px 12px}
 .forecast>div{gap:9px;min-height:34px;font:400 clamp(14px,4.8cqw,16px)/1.4 system-ui,sans-serif}.forecast b{margin-left:auto;font:600 16px var(--mono);white-space:nowrap}.forecast>div:last-child b{color:var(--power)}.budget[data-short=true] .forecast{--power:var(--on)}
 .instrument .chartHead{margin:14px 0 5px;gap:6px;font-size:14px;letter-spacing:-.04em}.instrument .temp{font-size:14px;gap:1px}.temp svg{width:17px;height:17px}

@@ -33,7 +33,8 @@ class IntelligenceTest {
         compose.onNodeWithContentDescription("Джерела зміни").assertDoesNotExist()
         compose.onNodeWithText("Закрити").performScrollTo().performClick()
         compose.onNodeWithText("Зміна графіка").assertDoesNotExist()
-        revealStudio(".plan-day")
+        revealStudio(".upcoming")
+        assertCompactSchedule()
     }
 
     @Test fun homeShowsSensorSectionWithoutAnArchiveOrSettingsMenu() {
@@ -47,7 +48,8 @@ class IntelligenceTest {
 
     @Test fun largeFontsKeepScheduleWithinDashboard() {
         compose.showStudio(scenario().copy(changes = listOf(revision(-30))), font = 1.5f)
-        revealStudio(".plan-day")
+        revealStudio(".upcoming")
+        assertCompactSchedule()
         revealStudio(".chg")
         assertEquals("−30 хв", studioText(".ch .diff"))
         studioExcludes("Період", "Усі")

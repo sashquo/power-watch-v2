@@ -249,6 +249,38 @@ test('Foreground live lease is scoped and expires, keeps one narrow sample outsi
   assert.equal((await (await poll()).json()).fresh,false);
 });
 
+test('Live retries, corrections and conflicts cannot revive disputed AC or a discharge ETA', async t => {
+  t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-12-31T05:30:04Z')});
+  const {env,feed,token} = await setup();
+  env.ECOFLOW_LIVE_ENABLED = feed.ECOFLOW_LIVE_ENABLED = 'true';
+  const poll = async () => (await (await invoke(main,env,token,PATH+'/live')).json()).items[0];
+  const push = async sample => assert.equal((await invoke(relay,feed,feed.ECOFLOW_RELAY_TOKEN,
+    '/internal/ecoflow/live','POST',{source_id:feed.ECOFLOW_RELAY_SOURCE_ID,sample})).status,200);
+  const at = Date.now()-2000;
+  const reading = (time,ac,soc=98) => report(time, {battery_soc_pct:soc,battery_direction:1,
+    input_total_w:0,output_total_w:200,discharge_remaining_min:480}, {ac_present:ac});
+  await poll();
+  await push(reading(at,false));
+  await push(reading(at,false));
+  assert.equal((await poll()).discharge_remaining_min,480);
+  await push(reading(at,false,97));
+  const corrected = await poll();
+  assert.equal(corrected.ac_present,false);
+  assert.equal(corrected.battery_direction,null);
+  assert.equal(corrected.discharge_remaining_min,null);
+  await push(reading(at,true));
+  await push(reading(at,false));
+  const disputed = await poll();
+  assert.equal(disputed.ac_present,null);
+  assert.equal(disputed.battery_direction,null);
+  assert.equal(disputed.output_total_w,200);
+  assert.equal(disputed.observed_at,iso(at));
+  await push(reading(at+1000,true));
+  await push(reading(at,false));
+  assert.equal((await poll()).ac_present,true);
+  assert.equal((await poll()).observed_at,iso(at+1000));
+});
+
 test('AC timeline preserves unknown minutes, Kyiv midnight, loss of HID, and 0 watts', async () => {
   const {acDay} = await import('../src/ecoflow-studio.js');
   const db = new TestDB(), put=insert(db);
@@ -267,12 +299,14 @@ test('AC timeline preserves unknown minutes, Kyiv midnight, loss of HID, and 0 w
 import {syncGrid} from '../src/grid-sync.js';
 import {gridReading,GRID_ID} from '../src/grid.js';
 
-test('ATS source prefers HID AC, falls back to active battery direction, never zero watts or SOC',()=>{
+test('Only explicit HID AC is evidence of mains, even with a power bank connected',()=>{
   const base={online:true,hid_ok:true,input_total_w:0,battery_soc_pct:100};
   for(const [ac_present,battery_direction,expected] of [
     [true,0,true],[false,0,false],[true,1,true],[false,2,false],
-    [null,0,null],[null,1,false],[null,2,true],[null,null,null]
+    [null,0,null],[null,1,null],[null,2,null],[null,null,null],['false',1,null], [0,2,null]
   ])assert.equal(gridReading({...base,ac_present,battery_direction}),expected);
+  assert.equal(gridReading({...base,ac_present:true,battery_direction:1,discharge_remaining_min:1,output_total_w:35}),true);
+  assert.equal(gridReading({...base,hid_ok:1,ac_present:true}),null);
   assert.equal(gridReading({...base,hid_ok:false,battery_direction:1}),null);
   assert.equal(gridReading({...base,online:false,ac_present:true}),null);
 });
@@ -338,6 +372,9 @@ test('Conflicting relay samples invalidate an already queued restoration without
   assert.equal(snapshot.items.at(-1).battery_direction,null);
   assert.equal(snapshot.items.at(-1).ac_present,null);
   assert.equal((await status()).effective_state,'UNKNOWN');
+  assert.equal((await status()).last_transition_at,null);
+  const journal=await (await invoke(main,env,token,'/v1/events')).json();
+  assert.equal(journal.events.some(row=>row.event_id===event.event_id),false);
   assert.equal(await deliveryAllowed(env,p,event),false);
   await observe(t+60000,true);
   assert.equal((await status()).current_state_since,null);
@@ -345,4 +382,22 @@ test('Conflicting relay samples invalidate an already queued restoration without
   assert.equal([...env.DB.events.values()].at(-1).kind,'startup');
   assert.equal(env.DB.notices.size,1);
   assert.equal(env.DB.events.size,3);
+});
+
+test('Two SOC corrections with agreeing AC do not create a grid gap or a false restoration', async tMock => {
+  tMock.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-30T10:00:05Z')});
+  const {acDay} = await import('../src/ecoflow-studio.js');
+  const {env,feed,send}=await setup();
+  env.ECOFLOW_GRID_PRIMARY='true';
+  const t=Date.parse('2026-12-30T10:00:00.000Z');
+  const usb={ac_present:true};
+  await send([report(t,{battery_soc_pct:98,battery_direction:1},usb),
+    report(t,{battery_soc_pct:99,battery_direction:1},usb)]);
+  await syncGrid(env,t+5_000);
+  const sample=(await studioWindow(feed.DB,t+5_000)).items.at(-1);
+  assert.equal(sample.ac_present,true);
+  assert.equal(sample.battery_direction,null);
+  assert.deepEqual((await acDay(feed.DB,t+5_000)).periods,[[720,721,true]]);
+  assert.equal([...env.DB.events.values()][0].state,'POWER_ON');
+  assert.equal(env.DB.notices.size,0);
 });

@@ -111,6 +111,13 @@ internal fun studioText(selector: String) = studioEval("document.querySelector('
 internal fun studioCount(selector: String, count: Int) {
     assertEquals(selector, count.toString(), studioEval("document.querySelectorAll('$selector').length"))
 }
+internal fun assertCompactSchedule() {
+    studioCount(".plan-day,.plan-meta,.periods,.plan-track", 0)
+    studioCount(".dial svg[role=img][aria-label]", 1)
+    studioCount(".upcoming .events .ev", 2)
+    assertFalse(studioText(".upcoming").contains("Сьогодні"))
+    studioCount("footer", 1)
+}
 internal fun studioExcludes(vararg sections: String) {
     val text = studioText(".app")
     sections.forEach { assertFalse("Unexpected text: $it", text.contains(it)) }

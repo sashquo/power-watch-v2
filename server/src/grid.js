@@ -9,9 +9,8 @@ export const gridPrimary = env => env.ECOFLOW_GRID_PRIMARY === 'true';
 export const selectedDevice = env => gridPrimary(env) ? GRID_ID : env.SENSOR_DEVICE_ID || null;
 
 export function gridReading(row) {
-  if (!row?.online || !row.hid_ok) return null;
-  if (typeof row.ac_present === 'boolean') return row.ac_present;
-  if (row.battery_direction === 1) return false;
-  if (row.battery_direction === 2) return true;
-  return null;
+  // USB output (including a power bank) and battery direction are
+  // independent of AC input. Never manufacture an outage or restoration.
+  return row?.online === true && row.hid_ok === true && typeof row.ac_present === 'boolean'
+    ? row.ac_present : null;
 }

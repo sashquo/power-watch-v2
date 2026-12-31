@@ -334,3 +334,23 @@ test('After a collector outage cron still monitors a stale station and does not 
   assert.equal(d.length,1);
   assert.equal(d[0].effective_state,'UNKNOWN');
 });
+
+test('CDC-only updates cannot keep a lost AC signal alive or repeat its warning',async t=>{
+  const e=init(t);
+  e.ECOFLOW_GRID_PRIMARY='true';
+  const append=(s,state)=>persistEvents([{...event(s,state,'heartbeat','ecoflow-usb'),battery_percent:null,plugged:null}],e);
+  await append(-180,on);
+  await append(-120,'UNKNOWN');
+  await append(-60,'UNKNOWN');
+  await assert.rejects(handler.scheduled({},e),/scheduled_failure:cron/);
+  const notice=[...e.DB.notices.values()][0];
+  assert.equal(notice.text,'Немає даних про мережу');
+  assert.equal(await deliveryAllowed(e,notice,null),true);
+  await append(-10,'UNKNOWN');
+  await assert.rejects(handler.scheduled({},e),/scheduled_failure:cron/);
+  assert.equal(e.DB.notices.size,1);
+  assert.equal(await deliveryAllowed(e,notice,null),true);
+  await append(0,on);
+  assert.equal(await deliveryAllowed(e,notice,null),false);
+  assert.equal(e.DB.notices.size,1);
+});

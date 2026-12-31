@@ -39,11 +39,12 @@ class MockupTest {
         studioCapture("v17-revision")
     }
 
-    @Test fun firstPublicationOnlyAppearsInSchedule() {
+    @Test fun firstPublicationKeepsUpcomingEventsWithoutARevisionCard() {
         compose.showStudio(fixture().copy(changes = listOf(revision(null, offset = 1))))
-        revealStudio(".plan-day:last-child")
-        assertEquals("Завтра", studioText(".plan-day:last-child strong"))
-        assertEquals("01:00–03:00", studioText(".plan-day:last-child .periods"))
+        revealStudio(".upcoming")
+        assertCompactSchedule()
+        assertEquals("14:45", studioText(".ev .t"))
+        assertEquals("20:00", studioText(".ev:last-child .t"))
         studioCount(".chg", 0)
         studioExcludes("Зміни графіка", "Стало")
         studioCapture("v17-first-publication")
@@ -72,7 +73,8 @@ class MockupTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Зрозуміло").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("00:00 — 03:00").assertExists()
         compose.onNodeWithText("Зрозуміло").assertIsDisplayed().performClick()
-        revealStudio(".plan-day")
+        revealStudio(".upcoming")
+        assertCompactSchedule()
         studioExcludes("Історія", "Статистика", "Усі", "Період", "Архів графіка")
     }
 }

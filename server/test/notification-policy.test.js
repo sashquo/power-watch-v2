@@ -31,6 +31,8 @@ test('EcoFlow is the sole active source, even offline. Pixel remains queryable o
   assert.equal(await deliveryAllowed(e,{category:'sensor',notification_key:'stale:TEST:'+iso(-1)},null),false);
   const query=async path=>(await readRoute(new Request('https://test.invalid/v1/'+path),e)).json();
   assert.deepEqual((await query('summary')).devices,[]);
+  assert.deepEqual((await query('events')).events,[]);
+  assert.ok((await query('events?device_id=TEST')).events.some(r=>r.event_id===pixel.event_id));
   const first=gridEvent('POWER_OFF',-90),on=gridEvent('POWER_ON',-30);
   await persistEvents([first,on],e);
   assert.equal(await sensorState(e,c.group),'POWER_ON');

@@ -192,6 +192,115 @@ class StudioEnergyTest {
         assertTrue(feed.snapshot(now.plusSeconds(3)).isNull("current"))
     }
 
+    @Test fun newestObservationSurvivesExpiryAndEmptyLiveUntilANewerMinuteOrClear() {
+        val feed = StudioReadings()
+        assertTrue(feed.snapshot(now).isNull("observedAtMs"))
+        feed.accept("", response(sample(60)), now)
+        assertEquals(now.minusSeconds(60).toEpochMilli(), feed.snapshot(now).getLong("observedAtMs"))
+        val partial = response(sample(1).put("hid_ok", false).put("output_total_w", 0)).put("fresh_for_s", 5)
+        feed.accept("/live", partial, now)
+        val latest = feed.snapshot(now)
+        val observed = now.minusSeconds(1).toEpochMilli()
+        assertEquals(observed, latest.getLong("observedAtMs"))
+        assertTrue(latest.getJSONObject("current").isNull("ac_present"))
+        assertEquals(0, latest.getJSONObject("current").getInt("output_total_w"))
+        val expired = feed.snapshot(now.plusSeconds(5))
+        assertTrue(expired.isNull("current"))
+        assertEquals(observed, expired.getLong("observedAtMs"))
+        for (age in 5L..6L) {
+            val at = now.plusSeconds(age)
+            feed.accept("/live", response().put("fresh", false).put("fresh_for_s", 5).put("as_of", at.toString()), at)
+            val empty = feed.snapshot(at)
+            assertTrue(empty.isNull("current"))
+            assertTrue(empty.getBoolean("observed"))
+            assertEquals(observed, empty.getLong("observedAtMs"))
+        }
+        val at = now.plusSeconds(7)
+        feed.accept("", response(sample(-7)).put("as_of", at.toString()), at)
+        assertEquals(at.toEpochMilli(), feed.snapshot(at).getLong("observedAtMs"))
+        assertTrue(feed.snapshot(at).getBoolean("fresh"))
+        assertTrue(feed.clear().isNull("observedAtMs"))
+        assertFalse(feed.snapshot(at).getBoolean("observed"))
+    }
+
+    @Test fun explicitUnknownAdvancesTheObservationClockEvenWithNoCurrentValues() {
+        val feed = StudioReadings()
+        for (age in listOf(4L, 1L)) {
+            feed.accept("/live", response(sample(age).put("online", false)).put("fresh_for_s", 5), now)
+            val missing = feed.snapshot(now)
+            assertTrue(missing.isNull("current"))
+            assertEquals(now.minusSeconds(age).toEpochMilli(), missing.getLong("observedAtMs"))
+        }
+    }
+
+    @Test fun conflictingSimultaneousReadingsSuppressAcAndDirectionWithoutMixingChannels() {
+        val minute = response(sample(1).put("output_total_w", 214))
+        val live = response(sample(1).put("ac_present", true).put("output_total_w", 370)).put("fresh_for_s", 5)
+        val history = projectStudioEnergy(minute, now)
+        val rapid = projectStudioEnergy(live, now)
+        val result = combineStudioEnergy(history, rapid, null, now)
+        val current = result.getJSONObject("current")
+        assertTrue(current.isNull("ac_present"))
+        assertTrue(current.isNull("battery_direction"))
+        assertTrue(current.isNull("discharge_remaining_min"))
+        assertTrue(studioAcInput(result, now.toEpochMilli()) == null)
+        assertEquals(214, current.getInt("output_total_w"))
+        assertFalse(history.getJSONObject("current").getBoolean("ac_present"))
+        assertTrue(rapid.getJSONObject("current").getBoolean("ac_present"))
+        val partial = projectStudioEnergy(response(sample(1).put("cdc_ok", false)), now)
+        assertTrue(combineStudioEnergy(partial, rapid, null, now).getJSONObject("current").isNull("output_total_w"))
+        val feed = StudioReadings()
+        feed.accept("/live", live, now)
+        feed.accept("", minute, now)
+        val first = feed.snapshot(now)
+        assertTrue(first.getJSONObject("current").isNull("ac_present"))
+        assertTrue(first === feed.snapshot(now.plusMillis(500)))
+    }
+
+    @Test fun sameDirectionDoesNotReplaceMissingAcOnTheOtherFeed() {
+        val known = projectStudioEnergy(response(sample(1)), now)
+        val missing = projectStudioEnergy(response(sample(1).put("ac_present", JSONObject.NULL)), now)
+        for ((one, two) in listOf(known to missing, missing to known)) {
+            val result = combineStudioEnergy(one, two, null, now)
+            assertTrue(result.getJSONObject("current").isNull("ac_present"))
+            assertTrue(result.getJSONObject("current").isNull("battery_direction"))
+        }
+    }
+
+    @Test fun correctedSameTimestampRemainsDisputedUntilANewerObservation() {
+        val feed = StudioReadings()
+        feed.accept("/live", response(sample(1)).put("fresh_for_s", 5), now)
+        for (age in 1L..2L) {
+            val at = now.plusSeconds(age)
+            val correction = response(sample(1).put("ac_present", true).put("output_total_w", 275))
+                .put("fresh_for_s", 5).put("as_of", at.toString())
+            feed.accept("/live", correction, at)
+            val current = feed.snapshot(at).getJSONObject("current")
+            assertTrue(current.isNull("ac_present"))
+            assertTrue(current.isNull("battery_direction"))
+            assertEquals(275, current.getInt("output_total_w"))
+        }
+        val at = now.plusSeconds(3)
+        feed.accept("/live", response(sample(-3).put("ac_present", true))
+            .put("fresh_for_s", 5).put("as_of", at.toString()), at)
+        assertTrue(feed.snapshot(at).getJSONObject("current").getBoolean("ac_present"))
+    }
+
+    @Test fun delayedAcPacketAndOlderLiveObservationCannotRollBackTheDisplay() {
+        val feed = StudioReadings()
+        fun ac(time: Instant, present: Boolean) = JSONObject().put("api_version", 1)
+            .put("date_local", "2026-12-29").put("from", now.minusSeconds(30).toString())
+            .put("as_of", time.toString()).put("periods", JSONArray("[[0,1,$present]]"))
+        feed.accept("/ac", ac(now, true), now)
+        feed.accept("/ac", ac(now.minusSeconds(2), false), now)
+        feed.accept("/live", response(sample(1).put("output_total_w", 272)).put("fresh_for_s", 5), now)
+        feed.accept("/live", response(sample(2)).put("fresh_for_s", 5)
+            .put("as_of", now.plusSeconds(1).toString()), now.plusSeconds(1))
+        val result = feed.snapshot(now.plusSeconds(1))
+        assertEquals(272, result.getJSONObject("current").getInt("output_total_w"))
+        assertEquals("on", result.getJSONObject("acDay").getJSONArray("rows").getJSONObject(0).getString("s"))
+    }
+
     @Test fun fallingLiveWattsKeepTheSameMinutePeakWithoutChangingCurrentOrHistory() {
         val feed = StudioReadings()
         val high = response(sample(2).put("output_total_w", 233)).put("fresh_for_s", 5)
@@ -319,6 +428,18 @@ class StudioEnergyTest {
         val partial = response(sample(30).put("cdc_ok", false)).put("as_of", now.minusSeconds(27).toString())
         assertEquals(60_000L, studioRefreshDelay(partial))
         assertEquals(60_000L, studioRefreshDelay(response(sample(150)).put("as_of", now.minusSeconds(27).toString())))
+    }
+
+    @Test fun acBoundaryRechecksThePreviousMinuteOnlyOnceUsingExclusiveEndOffsets() {
+        val start = now.minusSeconds(30)
+        val time = start.plusSeconds(183)
+        val delayed = JSONObject().put("from", start.toString()).put("as_of", time.toString())
+            .put("periods", JSONArray("[[0,1,false],[2,3,true]]"))
+        assertEquals(5_000L, studioRefreshDelay(delayed))
+        assertEquals(60_000L, studioRefreshDelay(delayed, Math.floorDiv(time.epochSecond, 60L)))
+        assertEquals(60_000L, studioRefreshDelay(delayed.put("periods", JSONArray("[[0,4,true]]"))))
+        assertEquals(60_000L, studioRefreshDelay(delayed.put("periods", JSONArray("[[0,2,true]]"))))
+        assertEquals(60_000L, studioRefreshDelay(delayed.put("periods", JSONArray())))
     }
 
     @Test fun historyPollsAlignToUploadsWithoutBurstsOrCumulativeDrift() {

@@ -78,7 +78,7 @@ async function writeSnapshot(batch,env,now) {
     }
     if (e.state!=='UNKNOWN') events.push([e.event_id,e.device_id,e.kind,e.state,e.observed_at,received,e.battery_percent,e.plugged]);
     if(previous&&time<Date.parse(previous.last_observed_at))continue;
-    const fresh=now-time<=15*60_000;
+    const fresh=now-time<=15*60_000 && !(e.device_id===GRID_ID && e.state==='UNKNOWN');
     const next={device_id:e.device_id,last_known_state:e.state,last_observed_at:e.observed_at,last_received_at:received,stale_notified:fresh?0:(previous?.stale_notified??0)};
     next.disputed=disputed.has(e.device_id+':'+e.observed_at) ||
       (previous?.last_observed_at===e.observed_at && (previous.disputed||previous.last_known_state!==e.state));

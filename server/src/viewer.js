@@ -6,7 +6,7 @@ import {metrics} from './analytics.js';
 import {boundedText} from './body.js';
 import {addressLookup,setLocation,selectedGroup,defaultGroup} from './locations.js';
 import {activeDevices,currentSensorState} from './notification-policy.js';
-import {gridPrimary, GRID_ID, GRID_TTL} from './grid.js';
+import {gridPrimary, GRID_ID, GRID_TTL, selectedDevice} from './grid.js';
 import {flushPush} from './push.js';
 import {readChanges,readScheduleArchive,stability} from './changes.js';
 import {refreshEnergy,energySnapshot} from './energy.js';
@@ -119,9 +119,14 @@ export async function readRoute(request,env,respond=json) {
     if(url.searchParams.has('cursor')&&(!Array.isArray(cursor)||cursor.length!==2||cursor.some(x=>typeof x!=='string')))return respond({error:'invalid_cursor'},422);
     const group=events?null:env.SCHEDULE_CONTEXT?.group??defaultGroup(env);
     const select=events?'*':'id,content_hash,fetched_at,source,days_json';
-    const filters=[...(group?['group_id=?']:[]),...(cursor?[`(${time}<? OR (${time}=? AND ${id}<?))`]:[])];
+    const device=events?(url.searchParams.get('device_id')??selectedDevice(env)):null;
+    if(device!=null&&!/^[a-zA-Z0-9_-]{1,64}$/.test(device))return respond({error:'invalid_device'},422);
+    const filters=[...(group?['group_id=?']:[]),
+      ...(events?[device?'device_id=?':'device_id<>?',
+        'NOT EXISTS(SELECT 1 FROM grid_conflicts c WHERE c.event_id=events.event_id)']:[]),
+      ...(cursor?[`(${time}<? OR (${time}=? AND ${id}<?))`]:[])];
     const sql=`SELECT ${select} FROM ${group?'group_revisions':table} ${filters.length?'WHERE '+filters.join(' AND '):''} ORDER BY ${time} DESC,${id} DESC LIMIT ?`;
-    const rows=(await env.DB.prepare(sql).bind(...(group?[group]:[]),...(cursor?[cursor[0],cursor[0],cursor[1]]:[]),count+1).all()).results;
+    const rows=(await env.DB.prepare(sql).bind(...(group?[group]:[]),...(events?[device??GRID_ID]:[]),...(cursor?[cursor[0],cursor[0],cursor[1]]:[]),count+1).all()).results;
     const hasNext=rows.length>count; rows.splice(count);const last=rows.at(-1);
     return respond({api_version:1,[events?'events':'revisions']:rows.map(r=>events?r:{...r,days:JSON.parse(r.days_json),days_json:undefined}),next_cursor:hasNext?btoa(JSON.stringify([last[time],last[id]])):null});
   }

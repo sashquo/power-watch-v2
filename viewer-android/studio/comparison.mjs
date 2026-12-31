@@ -41,11 +41,11 @@ const end=Date.parse("2026-12-08T12:30:00Z");
 const items=series(false,68,420,NOW).map(({watts,soc},i)=>({
   observed_at:new Date(end+(i-60)*60000).toISOString(),
   online:true,hid_ok:true,cdc_ok:true,battery_soc_pct:soc,output_total_w:watts,
-  battery_direction:1,discharge_remaining_min:161,battery_temperature_c:32
+  ac_present:false,input_total_w:0,battery_direction:1,discharge_remaining_min:161,battery_temperature_c:32
 }));
 const model={
   ...DATA.off, state:'off',palette:3,now:NOW,sensorTime:'14:30',scheduleTime:'14:25',
-  eta:90,etaClock:'16:00',schedule:true,
+  eta:90,etaClock:'16:00',etaAtMs:end+90*60000,schedule:true,planMatches:true,
   stats:{on:{actual:675,planned:705,diff:-30},off:{actual:195,planned:165,diff:30}},
   changes:[
     {was:"13:00–16:00",now:"13:15–16:00",diff:"−15 хв",kind:"good"},

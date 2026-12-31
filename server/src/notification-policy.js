@@ -56,13 +56,31 @@ export async function plannedAllowed(env,category,c,now=Date.now()) {
       WHERE date_local=? AND status IN ('ScheduleApplies','NoOutages')) ORDER BY start_utc`).bind(date).all()).results;
   return mergeIntervals(slots).some(w=>Date.parse(w.start_utc)===start&&Date.parse(w.end_utc)===end);
 }
+// A CDC-only packet advances the receive cursor, but cannot restart the
+// AC watchdog. Key its warning to the last valid observation so repeated
+// unknown samples neither enqueue duplicates nor invalidate pending retries.
+export async function staleNoticeKey(env,d,now=Date.now()) {
+  if (!d) return null;
+  const primary=gridPrimary(env);
+  if(primary && d.last_known_state==='UNKNOWN') {
+    const last=await env.DB.prepare(`SELECT e.observed_at FROM events e
+      WHERE e.device_id=? AND e.observed_at<=?
+      AND NOT EXISTS (SELECT 1 FROM grid_conflicts c WHERE c.event_id=e.event_id)
+      ORDER BY e.observed_at DESC LIMIT 1`).bind(GRID_ID,d.last_observed_at).first();
+    if(last) return now-Date.parse(last.observed_at)>GRID_TTL*1000
+      ? `stale:${GRID_ID}:ac:${last.observed_at}` : null;
+  }
+  return now-Date.parse(d.last_observed_at)>(primary?GRID_TTL:900)*1000
+    ? `stale:${d.device_id}:${d.last_received_at}` : null;
+}
+
 export async function deliveryAllowed(env,p,event,now=Date.now()) {
   if(p.category.startsWith('planned')){let c;try{c=JSON.parse(p.context_json)}catch{}return plannedAllowed(env,p.category,c,now);}
   if(p.category==='sensor') {
     if(!p.notification_key.startsWith('stale:')||gridPrimary(env)!==p.notification_key.startsWith(`stale:${GRID_ID}:`))return false;
     if(selectedDevice(env)) {
       const [d]=await activeDevices(env);
-      return !!d&&p.notification_key===`stale:${d.device_id}:${d.last_received_at}`&&now-Date.parse(d.last_observed_at)>(gridPrimary(env)?GRID_TTL:900)*1000;
+      return p.notification_key===await staleNoticeKey(env,d,now);
     }
     return !(await env.DB.prepare('SELECT device_id FROM device_state WHERE device_id<>? AND stale_notified=0 AND last_observed_at>? LIMIT 1').bind(GRID_ID,new Date(now-15*60000).toISOString()).first());
   }

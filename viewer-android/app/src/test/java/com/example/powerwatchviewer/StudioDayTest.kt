@@ -150,10 +150,14 @@ class StudioDayTest {
         assertEquals("unknown", present.getString("sensorState"))
         assertTrue(present.isNull("eta")) // Plan says off, so don't announce another switch-on.
         assertTrue(present.isNull("delay"))
+        assertFalse(present.getBoolean("planMatches"))
+        assertEquals(listOf("20:00", "23:00"), present.cardTimes())
         current.put("ac_present", false)
         val absent = studioDay(state, ms, studioAcInput(energy, ms))
         assertEquals("off", absent.getString("state"))
         assertEquals(90, absent.getInt("eta"))
+        assertEquals(at(960).toEpochMilli(), absent.getLong("etaAtMs"))
+        assertTrue(absent.getBoolean("planMatches"))
         assertEquals("16:00", absent.getString("etaClock"))
         assertEquals(0, absent.getJSONArray("history").length())
         assertTrue(absent.stats("off").isNull("actual"))
@@ -296,12 +300,49 @@ class StudioDayTest {
         val current = JSONObject().put("online",true).put("hid_ok",true).put("observed_at",now.toString()).put("battery_direction",1)
         val data=JSONObject().put("fresh",true).put("fresh_for_s",5).put("current",current)
         assertNull(studioAcInput(data,now.toEpochMilli()))
-        assertEquals(false,studioAcInput(data,now.toEpochMilli(),true))
         current.put("battery_direction",2)
-        assertEquals(true,studioAcInput(data,now.toEpochMilli(),true))
+        assertNull(studioAcInput(data,now.toEpochMilli()))
         current.put("ac_present",false)
-        assertEquals(false,studioAcInput(data,now.toEpochMilli(),true))
-        assertNull(studioAcInput(data,now.plusSeconds(6).toEpochMilli(),true))
+        assertEquals(false,studioAcInput(data,now.toEpochMilli()))
+        current.put("battery_direction",1).put("ac_present",true)
+        assertEquals(true,studioAcInput(data,now.toEpochMilli()))
+        assertNull(studioAcInput(data,now.plusSeconds(6).toEpochMilli()))
+    }
+
+    @Test fun latestStationRecordWinsWithoutRevivingStaleOrConflictingAc() {
+        val state = sample()
+        state.status!!.put("primary_device_id","ecoflow-usb")
+        val device = state.device().put("device_id","ecoflow-usb").put("effective_state","POWER_ON")
+        val ms = now.toEpochMilli()
+        fun show(ac: Boolean?, age: Long) = studioDay(
+            state, ms, ac, hasUsbObservation = true, usbObservedAtMs = ms - age
+        ).getString("state")
+        assertEquals("on", show(false, 60_000))
+        assertEquals("on", show(null, 60_000))
+        assertEquals("on", show(true, 0))
+        assertEquals("unknown", show(false, 0))
+        assertEquals("unknown", show(null, 0))
+        device.put("last_observed_at", now.minusSeconds(60).toString())
+        assertEquals("off", show(false, 0))
+        assertEquals("unknown", show(null, 0))
+        device.put("effective_state", "UNKNOWN")
+        assertEquals("unknown", show(true, 90_000))
+        device.put("last_observed_at", now.plusSeconds(60).toString())
+        assertEquals("off", show(false, 0))
+    }
+
+    @Test fun emergencyReferenceEndingAtMidnightCannotPromiseAnExactRestoration() {
+        val state = sample()
+        val ref = plan().put("fetched_at", at(360).toString())
+            .put("slots", JSONArray().put(slot(795,1440).put("id","fixture:$date:795:1440").put("date_local", date.toString())))
+        state.schedule!!.put("reference_days", JSONArray().put(ref))
+            .put("days", JSONArray().put(plan(status="EmergencyShutdowns"))
+                .put(plan(date.plusDays(1), "NoOutages"))).put("slots", JSONArray())
+        val model = studioDay(state, now.toEpochMilli())
+        val event = model.getJSONArray("events").getJSONObject(0)
+        assertEquals("00:00",event.getString("time"))
+        assertTrue(event.getBoolean("saved") && event.getBoolean("approximate"))
+        assertTrue(model.isNull("etaAtMs"))
     }
 
     @Test fun conflictsPreserveSavedHoursOnlyWithNoCountdownOrCurrentBoundary() {

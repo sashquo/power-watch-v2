@@ -35,21 +35,80 @@ static bool receive(struct cdc *c, int mode) {
     return false;
 }
 
+static void capture(char json[2048], const struct hid *h, const struct cdc *c) {
+    FILE *file = tmpfile();
+    assert(file);
+    assert(!emit(file,h,c));
+    rewind(file);
+    assert(fgets(json,2048,file) && strchr(json,'\n'));
+    assert(fgetc(file) == EOF && !ferror(file));
+    assert(!fclose(file));
+}
+
+static void partial_hid(const struct cdc *c) {
+    struct hid h;
+    char json[2048];
+    const byte ac_discharge[] = {7,14,0}, no_ac[] = {7,10,0}, no_battery[] = {7,4,0};
+    const byte wrong_status[] = {8,14,0}, wrong_soc[] = {11,50}, wrong_runtime[] = {12,1,0};
+    const byte soc[] = {12,63}, runtime[] = {13,86,1}, invalid_soc[] = {12,101};
+    const byte too_long[] = {13,0x61,0x27}, limit[] = {13,0x60,0x27};
+    const byte zero_soc[] = {12,0}, zero_runtime[] = {13,0,0};
+
+    assert(!parse_hid(&h,NULL,soc,runtime));
+    assert(!parse_hid(&h,wrong_status,soc,runtime));
+    capture(json,NULL,c);
+    assert(strstr(json,"\"hid_ok\":false,\"cdc_ok\":true") && !strstr(json,"ac_present"));
+
+    assert(parse_hid(&h,ac_discharge,NULL,runtime));
+    assert(!h.soc_valid && h.runtime_valid && h.minutes == 342);
+    capture(json,&h,NULL);
+    assert(strstr(json,"\"metrics\":{\"battery_direction\":1,\"discharge_remaining_min\":342}"));
+    assert(strstr(json,"\"hid_ok\":true,\"cdc_ok\":false,\"ac_present\":true"));
+
+    assert(parse_hid(&h,no_ac,soc,NULL));
+    assert(h.soc_valid && !h.runtime_valid);
+    capture(json,&h,c);
+    assert(strstr(json,"\"battery_soc_pct\":63,\"battery_direction\":1,\"output_total_w\":177"));
+    assert(strstr(json,"\"ac_present\":false") && !strstr(json,"discharge_remaining_min"));
+
+    assert(parse_hid(&h,ac_discharge,wrong_soc,limit));
+    assert(!h.soc_valid && h.runtime_valid && h.minutes == 10080);
+    assert(parse_hid(&h,ac_discharge,soc,wrong_runtime));
+    assert(h.soc_valid && !h.runtime_valid);
+    assert(parse_hid(&h,ac_discharge,invalid_soc,too_long));
+    assert(!h.soc_valid && !h.runtime_valid);
+    capture(json,&h,NULL);
+    assert(strstr(json,"\"metrics\":{\"battery_direction\":1}") && strstr(json,"\"ac_present\":true"));
+
+    assert(parse_hid(&h,no_ac,zero_soc,zero_runtime));
+    assert(h.soc_valid && h.runtime_valid);
+    capture(json,&h,NULL);
+    assert(strstr(json,"\"battery_soc_pct\":0,\"battery_direction\":1,\"discharge_remaining_min\":0"));
+    assert(parse_hid(&h,no_ac,NULL,NULL));
+    capture(json,&h,NULL);
+    assert(strstr(json,"\"metrics\":{\"battery_direction\":1}") && strstr(json,"\"ac_present\":false"));
+
+    assert(parse_hid(&h,no_battery,soc,runtime));
+    capture(json,&h,NULL);
+    assert(strstr(json,"\"metrics\":{},\"extra\":") && strstr(json,"\"ac_present\":true,\"battery_present\":false"));
+    capture(json,&h,c);
+    assert(strstr(json,"\"metrics\":{\"output_total_w\":177,") && !strstr(json,"battery_soc_pct"));
+}
+
 int main(void) {
     struct cdc c = {0};
     struct hid h;
     byte status[] = {7,10,0}, soc[] = {12,63}, runtime[] = {13,86,1};
     assert(parse_hid(&h,status,soc,runtime));
-    assert(h.soc == 63 && h.status == 10 && h.minutes == 342);
+    assert(h.soc_valid && h.runtime_valid && h.soc == 63 && h.status == 10 && h.minutes == 342);
     for (int mode = 1; mode <= 6; ++mode) assert(!receive(&c,mode) && !c.seen);
     assert(receive(&c,0) && c.value[7] == 177000 && c.value[14] == 177000);
     assert(has(&c,8) && !c.value[8] && !has(&c,18));
-    assert(emit(NULL,NULL) != 0);
-    assert(!emit(&h,&c));
-    assert(!emit(NULL,&c));
+    assert(emit(stdout,NULL,NULL) != 0);
+    assert(!emit(stdout,&h,&c));
+    assert(!emit(stdout,NULL,&c));
     h.status = 0x0f;
-    assert(!emit(&h,NULL));
-    soc[1] = 101;
-    assert(!parse_hid(&h,status,soc,runtime));
+    assert(!emit(stdout,&h,NULL));
+    partial_hid(&c);
     return 0;
 }

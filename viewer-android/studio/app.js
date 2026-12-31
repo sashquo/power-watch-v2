@@ -1,5 +1,5 @@
 import './studio.js';
-import {liveMode, clock, planLabel, readingTime, batteryEnd} from './telemetry.mjs';
+import {liveMode, clock, readingTime, batteryEnd} from './telemetry.mjs';
 import React, { useState, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import htm from 'htm';
@@ -109,14 +109,16 @@ function BatteryEnd({angle}) {
 
 function Hero({ d, children }) {
   const NOW = d.now;
-  const end = batteryEnd(d.energy);
+  const end = batteryEnd(d.energy,d.state);
   // Shorten just the outer tip of the current-time hand where it would
   // cross the battery glyph. The dot and the inner tip stay in place.
   const distance = end && Math.abs(NOW/4-end.angle);
   const near = end && Math.min(distance,360-distance)<6;
   const estimate = end ? ' Заряду орієнтовно до '+end.time+'.' : '';
   const useAC=d.primaryEcoFlow || d.source==='ac' || (d.source==='unknown' && d.energy?.acDay?.arcs?.length);
-  const arcs = useAC ? (d.energy?.acDay?.arcs??d.actual) : d.actual;
+  // Native selection already reconciles primary AC history with the grid timeline.
+  // A secondary AC view must never borrow an unrelated phone's readings.
+  const arcs = d.primaryEcoFlow || !useAC ? d.actual : d.energy?.acDay?.arcs ?? [];
   const label = (useAC?'Мережа':'Сенсор')+(d.saved?' і збережений графік. Зараз ':' і графік. Зараз ')+clock(NOW)+'.';
   return html`<section class="hero">
     <div class="dial"><svg viewBox="0 0 352 320" role="img" aria-label=${label+estimate}>
@@ -135,13 +137,15 @@ function Hero({ d, children }) {
 function Upcoming({d}) {
   return html`<div class="upcoming" role="group" aria-label="Графік відключень">
     <${Events} d=${d} state=${d.state}/>
-    ${d.days?.map((day,i)=>(day.windows.length>0||day.status==='NoOutages')&&html`<div class="plan-day" key=${i}>
-      <div class="plan-meta"><strong>${day.label}</strong>${day.saved&&html`<small>${day.status==='EmergencyShutdowns'?'орієнтовно':'збережено'}</small>`}
-        ${day.windows.length?html`<span class="periods" aria-label="Відключення">${day.windows.map((window,j)=>html`<b key=${j}>${window}</b>`)}</span>`:html`<span>${planLabel(day)}</span>`}
-      </div>
-    </div>`)}
   </div>`
 }
+
+// Keep the same two DOM nodes while the live watt sample changes.
+const Ev = ({ e }) => html`<div class="ev" style=${{ '--c': COLOR[e.kind] }}>
+  <span class="k"><${Icon} s=${e.kind}/>${e.label}</span>
+  <span class="t">${e.time}</span>
+  ${(e.tomorrow||e.saved)&&html`<span class="s">${[e.tomorrow?'Завтра':'',e.approximate?'Орієнтовно':e.saved?'Збережено':''].filter(Boolean).join(' · ')}</span>`}
+</div>`;
 
 function Events({ d, state }) {
   const [a, b] = d.events;
@@ -161,11 +165,6 @@ function Events({ d, state }) {
     document.fonts.ready.then(measure);
     return () => observer.disconnect();
   }, [state, a.time, b.time, a.kind, b.kind]);
-  const Ev = ({ e }) => html`<div class="ev" style=${{ '--c': COLOR[e.kind] }}>
-    <span class="k"><${Icon} s=${e.kind}/>${e.label}</span>
-    <span class="t">${e.time}</span>
-    ${(e.tomorrow||e.saved)&&html`<span class="s">${[e.tomorrow?'Завтра':'',e.approximate?'Орієнтовно':e.saved?'Збережено':''].filter(Boolean).join(' · ')}</span>`}
-  </div>`;
   return html`<section ref=${pair} class="events reveal swap" key=${'e' + state} style=${{ '--i': 4 }} aria-label="Наступні події">
     <${Ev} e=${a}/><span class="arrow"><${Arrow}/></span><${Ev} e=${b}/>
   </section>`;
@@ -207,12 +206,12 @@ function Changes({ items }) {
 }
 
 const palettes=[['Бурштин і лід','#ffb23e','#6fd3ff'],['Мʼята й корал','#70e2ba','#ff937f'],['Лимон і лаванда','#ebdb73','#bdabf5'],['Персик і нефрит','#ffb89b','#68d8c0'],['Троянда й сапфір','#ff9ec2','#88acff']];
-const Studio=window.createStudio({html,Hero,Upcoming,useEffect,useRef,useState,reduce});
+const Studio=window.createStudio({html,Hero,Upcoming,useRef,useState,reduce});
 function App({live}) {
   const d = live;
   const {palette, state} = d;
   useEffect(() => { mix.target = state === 'on' ? 1 : state==='off'?0:.5; mix.redraw?.(); }, [state]);
-  const settings = liveMode(d.energy);
+  const settings = liveMode(d.energy,d.state);
   const updated = readingTime(settings.sample);
   const station = d.primaryEcoFlow || !!updated;
   return html`<div style=${{'--on':palettes[palette][1],'--off':palettes[palette][2]}}>

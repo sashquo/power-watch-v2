@@ -6,21 +6,35 @@ import {equal, session} from './security.js';
 const FRESH_SECONDS = 150;
 const iso = time => new Date(time).toISOString();
 
-// Rank just the indexed keys. A delayed queue flush must never become the newest
+// Resolve a corrected reading only if every copy confirms the same AC bit.
+// -1 covers malformed, partial, and offline reports. Never mix their watts.
+const AC_BIT = `CASE WHEN online=1 AND length(fields_json)<=8192 AND json_valid(fields_json) THEN
+  CASE WHEN json_type(fields_json,'$."/extra/usb/version"')='integer'
+    AND json_extract(fields_json,'$."/extra/usb/version"')=1
+    AND json_type(fields_json,'$."/extra/usb/hid_ok"')='true'
+    THEN CASE json_type(fields_json,'$."/extra/usb/ac_present"')
+      WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE -1 END
+    ELSE -1 END
+  ELSE -1 END`;
+const AC_CONSENSUS = `min(ac_bit) OVER (PARTITION BY observed_at) AS ac_min,
+      max(ac_bit) OVER (PARTITION BY observed_at) AS ac_max`;
+
+// Rank the observation keys. A delayed queue flush must never become the newest
 // reading. Return at most one coherent observation per UTC minute, including
 // disconnects and partial reads. Never carry fields over between samples.
 const WINDOW_SQL = `
-  WITH minutes AS (
-    SELECT id, COUNT(*) OVER (PARTITION BY observed_at) AS copies, ROW_NUMBER() OVER (
-      PARTITION BY substr(observed_at,1,16)
-      ORDER BY observed_at DESC, received_at DESC, id DESC
-    ) AS position
-    FROM ecoflow_telemetry
+  WITH readings AS (
+    SELECT id,observed_at,received_at,${AC_BIT} AS ac_bit FROM ecoflow_telemetry
     WHERE device_id=? AND source='relay' AND timestamp_basis='relay' AND retained=0
       AND observed_at>=? AND observed_at<=? AND received_at<=?
+  ), minutes AS (
+    SELECT id, ${AC_CONSENSUS}, COUNT(*) OVER (PARTITION BY observed_at) AS copies,
+      ROW_NUMBER() OVER (PARTITION BY substr(observed_at,1,16)
+        ORDER BY observed_at DESC, received_at DESC, id DESC) AS position
+    FROM readings
   )
-  SELECT t.observed_at,t.online,m.copies,
-    CASE WHEN length(t.fields_json)<=8192 THEN t.fields_json ELSE '{}' END AS report
+  SELECT t.observed_at,t.online,m.copies,m.ac_min,m.ac_max,
+    CASE WHEN length(t.fields_json)<=8192 AND json_valid(t.fields_json) THEN t.fields_json ELSE '{}' END AS report
   FROM minutes m JOIN ecoflow_telemetry t ON t.id=m.id
   WHERE m.position=1 ORDER BY t.observed_at ASC LIMIT 61`;
 
@@ -38,7 +52,8 @@ export function project(row) {
   // A corrected SOC at the same instant can still supply watts and charge.
   // Do not let tie-breaking by receipt time decide a grid transition.
   const direction = row.copies>1 ? null : metric(battery, 'battery_direction', 0, 2);
-  const ac = hid && !(row.copies>1) ? fields['/extra/usb/ac_present'] : null;
+  const agreed = row.ac_min === row.ac_max && (row.ac_min === 0 || row.ac_min === 1);
+  const ac = hid && (!(row.copies>1) || agreed) ? fields['/extra/usb/ac_present'] : null;
   return {
     observed_at: row.observed_at,
     online: hid || cdc,
@@ -81,9 +96,18 @@ export async function putLive(db, sample, now) {
   if (sample) {
     const reading = project({observed_at:sample.observedAt, online:Number(sample.online),
       report:JSON.stringify(sample.fields)});
-    await db.prepare(`UPDATE ecoflow_live SET observed_at=?,reading=?
-      WHERE singleton=1 AND requested_until>? AND (observed_at IS NULL OR observed_at<?)`)
-      .bind(sample.observedAt, JSON.stringify(reading), now, sample.observedAt).run();
+    const at = sample.observedAt, json = JSON.stringify(reading);
+    // Do not let network arrival order decide AC on a timestamp collision.
+    // An identical retry is a no-op. A correction can only withdraw evidence
+    // until a newer sample arrives. Keep the other fields from one probe.
+    await db.prepare(`UPDATE ecoflow_live SET observed_at=?,reading=CASE WHEN observed_at=? THEN
+        json_set(CASE WHEN json_type(reading,'$.ac_present')=json_type(?,'$.ac_present')
+            THEN reading ELSE json_set(reading,'$.ac_present',NULL) END,
+          '$.battery_direction',NULL,'$.discharge_remaining_min',NULL,'$.charge_remaining_min',NULL)
+        ELSE ? END
+      WHERE singleton=1 AND requested_until>?
+        AND (observed_at IS NULL OR observed_at<? OR (observed_at=? AND reading<>?))`)
+      .bind(at, at, json, json, now, at, at, json).run();
   }
   const row = await db.prepare('SELECT requested_until FROM ecoflow_live WHERE singleton=1').first();
   return {live_for_s:Math.min(20, Math.max(0, Math.ceil((row.requested_until - now)/1000)))};
@@ -106,23 +130,21 @@ async function readLive(db, now) {
 export async function acDay(db, now) {
   const date = kyivDate(iso(now));
   const from = kyivMinuteToUtc(date,0);
-  const {results} = await db.prepare(`WITH sampled AS (
-      SELECT observed_at,online,fields_json,COUNT(*) OVER (PARTITION BY observed_at) AS copies,ROW_NUMBER() OVER (
-        PARTITION BY substr(observed_at,1,16) ORDER BY observed_at DESC,received_at DESC,id DESC) AS rn
+  const {results} = await db.prepare(`WITH readings AS (
+      SELECT id,observed_at,received_at,${AC_BIT} AS ac_bit
       FROM ecoflow_telemetry WHERE device_id=? AND observed_at>=? AND observed_at<=?
         AND received_at<=? AND source='relay' AND timestamp_basis='relay' AND retained=0
-    ) SELECT observed_at, CASE WHEN copies=1 AND online=1 AND length(fields_json)<=8192
-      AND json_type(fields_json,'$."/extra/usb/version"')='integer'
-      AND json_extract(fields_json,'$."/extra/usb/version"')=1
-      AND json_type(fields_json,'$."/extra/usb/hid_ok"')='true'
-      THEN json_type(fields_json,'$."/extra/usb/ac_present"') END AS ac
-      FROM sampled WHERE rn=1 ORDER BY observed_at LIMIT 1500`)
+    ), sampled AS (
+      SELECT observed_at,${AC_CONSENSUS},ROW_NUMBER() OVER (
+        PARTITION BY substr(observed_at,1,16) ORDER BY observed_at DESC,received_at DESC,id DESC) AS rn
+      FROM readings
+    ) SELECT observed_at,ac_min AS ac FROM sampled
+      WHERE rn=1 AND ac_min=ac_max AND ac_min IN (0,1) ORDER BY observed_at LIMIT 1500`)
     .bind(RELAY_DEVICE,from,iso(now),iso(now)).all();
   const periods = [];
   for (const row of results) {
-    if (!['true','false'].includes(row.ac)) continue;
     const min = Math.floor((Date.parse(row.observed_at)-Date.parse(from))/60000);
-    const present = row.ac==='true', last = periods.at(-1);
+    const present = row.ac===1, last = periods.at(-1);
     if (last && last[1]===min && last[2]===present) last[1]++;
     else periods.push([min,min+1,present]);
   }

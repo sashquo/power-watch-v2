@@ -34,7 +34,7 @@ class CockpitTest {
 
     @Test fun confirmedRevisionAppearsOnDashboardWithoutAnArchiveRoute() {
         compose.showStudio(scenario().copy(changes = listOf(revision(120))), width = 480)
-        studioCount(".plan-day", 2)
+        assertCompactSchedule()
         revealStudio(".chg")
         assertEquals("19:00–23:00", studioText(".ch s"))
         assertEquals("17:00–23:00", studioText(".ch .nw"))

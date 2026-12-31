@@ -36,6 +36,7 @@ private const val PEAK_WINDOW_MINUTES = 30L
 
 private fun emptyStudioEnergy() = JSONObject()
     .put("fresh", false).put("current", JSONObject.NULL)
+    .put("observed", false).put("observedAtMs", JSONObject.NULL)
     .put("peakInputW", JSONObject.NULL).put("peakOutputW", JSONObject.NULL)
     .put("as_of", JSONObject.NULL).put("fresh_for_s", 0).put("items", JSONArray())
 
@@ -49,6 +50,29 @@ private fun JSONObject.number(field: String, max: Double, min: Double = 0.0): Do
 
 private fun JSONObject.whole(field: String, max: Int): Int? =
     number(field, max.toDouble())?.takeIf { it % 1.0 == 0.0 }?.toInt()
+
+private fun JSONObject.lastReading(): JSONObject? {
+    val rows = optJSONArray("items") ?: return null
+    return rows.optJSONObject(rows.length() - 1)
+}
+
+// An empty response withdraws the current value but does not erase the time
+// of the last observation. The marker is local to this feed and session.
+private fun JSONObject.observationTime(): Instant? =
+    lastReading()?.timestamp("observed_at")
+        ?: (opt("observedAtMs") as? Number)?.toLong()?.let { Instant.ofEpochMilli(it) }
+
+// Compare the same evidence used by studioAcInput on an ATS installation.
+// A missing or disputed signal must not be restored by direction inference.
+private fun JSONObject.gridSignal(): Boolean? {
+    if (opt("online") != true || opt("hid_ok") != true) return null
+    return opt("ac_present") as? Boolean
+}
+
+private fun JSONObject.withoutGridSignal(): JSONObject =
+    JSONObject(this, keys().asSequence().toList().toTypedArray())
+        .put("ac_present", JSONObject.NULL).put("battery_direction", JSONObject.NULL)
+        .put("discharge_remaining_min", JSONObject.NULL).put("charge_remaining_min", JSONObject.NULL)
 
 // Only these fields may cross the native/HTML boundary. A partial USB read
 // never inherits the missing channel's values from an older sample.
@@ -111,16 +135,24 @@ internal fun projectStudioEnergy(response: JSONObject, now: Instant): JSONObject
 internal fun combineStudioEnergy(history: JSONObject, fast: JSONObject, ac: JSONObject?, now: Instant): JSONObject {
     // Do not resurrect an older healthy minute after a newer HID failure,
     // disconnect or expired rapid reading. Wait for the next actual sample.
-    val latest = listOf(history, fast).mapNotNull { data ->
-        val samples=data.optJSONArray("items") ?: return@mapNotNull null
-        samples.optJSONObject(samples.length()-1)?.timestamp("observed_at")?.let { it to data }
-    }.maxByOrNull { it.first }?.takeIf { (at,data) ->
-        data.optBoolean("fresh") && at<=now && at.plusSeconds(data.optLong("fresh_for_s"))>=now
-    }?.second
+    val minuteAt = history.observationTime()
+    val rapidAt = fast.observationTime()
+    val at = listOfNotNull(minuteAt, rapidAt).maxOrNull()
+    val latest = (if (at == minuteAt) history else fast).takeIf { data ->
+        at != null && data.optBoolean("fresh") && at <= now && at.plusSeconds(data.optLong("fresh_for_s")) >= now
+    }
     val items = history.optJSONArray("items") ?: JSONArray()
-    val current = latest?.optJSONObject("current")
+    val current = latest?.optJSONObject("current")?.takeIf {
+        it.opt("online") == true && it.timestamp("observed_at") == at
+    }?.let { row ->
+        val other = fast.lastReading()
+        val signal = row.gridSignal()
+        if (minuteAt == rapidAt && other != null && signal != other.gridSignal())
+            row.withoutGridSignal()
+        else row
+    }
     return JSONObject().put("current", current ?: JSONObject.NULL)
-        .put("observed",items.length()>0 || (fast.optJSONArray("items")?.length() ?: 0)>0)
+        .put("observed", at != null).put("observedAtMs", at?.toEpochMilli() ?: JSONObject.NULL)
         .put("fresh", current != null).put("rapid", latest === fast)
         .put("fresh_for_s", latest?.optInt("fresh_for_s") ?: 0)
         .put("as_of", latest?.opt("as_of") ?: JSONObject.NULL)
@@ -166,15 +198,22 @@ internal fun projectAcDay(doc: JSONObject, now: Instant): JSONObject? {
 
 // Allow the minute upload to reach D1 before reading the history. Live watts
 // use their own clock. Do not turn a missing/partial sample into a zero.
-internal fun studioRefreshDelay(packet: JSONObject?): Long {
+internal fun studioRefreshDelay(packet: JSONObject?): Long = studioRefreshDelay(packet, null)
+
+internal fun studioRefreshDelay(packet: JSONObject?, retriedMinute: Long?): Long {
     val time = packet?.timestamp("as_of") ?: return 15_000L
     val elapsed = Math.floorMod(time.toEpochMilli(), REFRESH_MS)
-    val items = packet.optJSONArray("items")
-    val last = items?.optJSONObject(items.length() - 1)?.timestamp("observed_at")
+    val minute = Math.floorDiv(time.epochSecond, 60L)
+    // /ac uses exclusive minute offsets from Kyiv midnight, including on DST days.
+    val last = packet.lastReading()?.timestamp("observed_at")?.let { Math.floorDiv(it.epochSecond, 60L) }
+        ?: packet.optJSONArray("periods")?.let { periods ->
+            val end = periods.optJSONArray(periods.length() - 1)?.opt(1) as? Int ?: return@let null
+            val from = packet.timestamp("from") ?: return@let null
+            if (end in 1..1500) Math.floorDiv(from.epochSecond, 60L) + end - 1L else null
+        }
     // A request at startup or a slow upload can still race the new minute.
     // Recheck once during the first few seconds, only for an adjacent minute.
-    if (elapsed < COOLDOWN_MS && last != null &&
-        Math.floorDiv(time.epochSecond, 60L) - Math.floorDiv(last.epochSecond, 60L) == 1L) {
+    if (elapsed < COOLDOWN_MS && minute != retriedMinute && last == minute - 1L) {
         return COOLDOWN_MS
     }
     return (REFRESH_MS - elapsed + 3_000L).coerceAtLeast(COOLDOWN_MS)
@@ -186,6 +225,7 @@ internal class StudioReadings {
     private var history = empty
     private var fast = empty
     private var ac: JSONObject? = null
+    private var acAsOf: Instant? = null
     private var last = empty
     private var offsetMs: Long? = null
     private class Peaks(var inputW: Double? = null, var outputW: Double? = null)
@@ -195,6 +235,7 @@ internal class StudioReadings {
         history = empty
         fast = empty
         ac = null
+        acAsOf = null
         last = empty
         offsetMs = null
         peaks.clear()
@@ -215,11 +256,15 @@ internal class StudioReadings {
     // Use the response clock only for small handset clock differences. Never
     // extend a lease on repeated reads or let a late response move time back.
     fun accept(path: String, packet: JSONObject, received: Instant, roundTripMs: Long = 0L) {
+        val server = packet.timestamp("as_of") ?: return
         if (path == "/ac") {
-            projectAcDay(packet, received.plusMillis(offsetMs ?: 0L))?.let { ac = it }
+            if (acAsOf?.isAfter(server) == true) return
+            projectAcDay(packet, received.plusMillis(offsetMs ?: 0L))?.let {
+                ac = it
+                acAsOf = server
+            }
             return
         }
-        val server = packet.timestamp("as_of") ?: return
         val rapid = path == "/live"
         val previous = if (rapid) fast else history
         val previousServer = previous.timestamp("as_of")
@@ -231,17 +276,27 @@ internal class StudioReadings {
         val next = projectStudioEnergy(packet, received.plusMillis(correction ?: 0L))
         if (next.isNull("as_of")) return
         if (rapid && (next.getInt("fresh_for_s") > 5 || next.getJSONArray("items").length() > 1)) return
+        val priorAt = previous.observationTime()
+        val nextAt = next.observationTime()
+        if (priorAt != null && nextAt != null && nextAt < priorAt) return
+        if (nextAt == null && priorAt != null) {
+            next.put("observedAtMs", priorAt.toEpochMilli())
+            // Retain the original rapid evidence for a later tie with history.
+            // It cannot become current again through this empty response.
+            if (rapid) next.put("items", previous.getJSONArray("items"))
+        } else if (nextAt != null && nextAt == priorAt) {
+            val row = next.lastReading() ?: return
+            val prior = previous.lastReading()
+            if (prior != null && row.gridSignal() != prior.gridSignal()) {
+                val masked = row.withoutGridSignal()
+                val items = next.getJSONArray("items")
+                items.put(items.length() - 1, masked)
+                if (!next.isNull("current")) next.put("current", masked)
+            }
+        }
         offsetMs = correction
         recordPeak(next)
-        if (!rapid) {
-            history = next
-        } else if (next.getJSONArray("items").length() != 0) {
-            fast = next
-        } else if (fast.optBoolean("fresh")) {
-            // A live slot can be empty on initial connection. After a live
-            // sample, preserve its timestamp as a barrier to older minutes.
-            fast = next.put("items", fast.getJSONArray("items"))
-        }
+        if (rapid) fast = next else history = next
     }
 
     fun snapshot(wall: Instant): JSONObject {
@@ -255,8 +310,14 @@ internal class StudioReadings {
         }.orEmpty()
         next.put("peakInputW", visible.mapNotNull { it.inputW }.maxOrNull() ?: JSONObject.NULL)
             .put("peakOutputW", visible.mapNotNull { it.outputW }.maxOrNull() ?: JSONObject.NULL)
-        if (last.opt("current") !== next.opt("current") || last.opt("items") !== next.opt("items") ||
-            last.opt("observed") != next.opt("observed") || last.opt("acDay") !== next.opt("acDay") ||
+        // A conflicting tie creates a redacted copy. Reuse the model while
+        // that copy is unchanged instead of redrawing on every expiry tick.
+        val previousSample = last.optJSONObject("current")
+        val nextSample = next.optJSONObject("current")
+        val changed = previousSample !== nextSample && previousSample?.toString() != nextSample?.toString()
+        if (changed || last.opt("items") !== next.opt("items") ||
+            last.opt("fresh_for_s") != next.opt("fresh_for_s") || last.opt("as_of") != next.opt("as_of") ||
+            last.opt("observedAtMs") != next.opt("observedAtMs") || last.opt("acDay") !== next.opt("acDay") ||
             last.opt("clockOffsetMs") != next.opt("clockOffsetMs") ||
             last.opt("peakInputW") != next.opt("peakInputW") || last.opt("peakOutputW") != next.opt("peakOutputW") ||
             last.optBoolean("rapid") != next.optBoolean("rapid")) last = next
@@ -364,10 +425,14 @@ internal fun studioFeed(
                 }
             }
             for (path in listOf("", "/ac")) launch {
+                var retriedMinute: Long? = null
                 while (isActive && !rejected) {
                     val startedWith = requested
                     val packet = fetch(path)
-                    val cadence = studioRefreshDelay(packet)
+                    val cadence = studioRefreshDelay(packet, retriedMinute)
+                    if (cadence == COOLDOWN_MS) {
+                        retriedMinute = packet?.timestamp("as_of")?.let { Math.floorDiv(it.epochSecond, 60L) }
+                    }
                     delay(COOLDOWN_MS)
                     withTimeoutOrNull(cadence - COOLDOWN_MS) {
                         snapshotFlow { requested }.first { it != startedWith }
