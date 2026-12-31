@@ -108,14 +108,37 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
         return p.keys().asSequence().filter {!it.startsWith("_")&&p.opt(it) is Boolean}.associateWith { p.optBoolean(it, true) }
     }
     fun refresh() { if(refreshJob?.isActive==true)return;refreshJob=viewModelScope.launch { sync() } }
-    private suspend fun sync() = lock.withLock {
+    private var feedbackJob: Job? = null
+
+    fun checkSchedule() {
+        if (mutable.value.scheduleChecking) return
+        feedbackJob?.cancel()
+        mutable.update { it.copy(scheduleChecking = true, scheduleFeedback = null) }
+        // Queue behind an automatic read instead of losing the user's tap.
+        viewModelScope.launch {
+            sync(manual = true)
+        }
+    }
+
+    private fun finishCheck(plan: JSONObject?) {
+        val message = scheduleCheckFeedback(plan)
+        mutable.update { it.copy(scheduleChecking = false, scheduleFeedback = message) }
+        feedbackJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(6000)
+            mutable.update { it.copy(scheduleFeedback = null) }
+        }
+    }
+
+    private suspend fun sync(manual: Boolean = false) = lock.withLock {
         if (!repository.connected) {
+            if (manual) finishCheck(null)
             if (repository.configured) {
                 mutable.update { it.copy(loading = false, offline = true, error = errorLabel(ApiException(401))) }
                 LocalReminders.rebuildAsync(getApplication())
             }
             return@withLock
         }
+        var awaitingPlan = manual
         mutable.update { it.copy(loading = true, connected = true) }
         try {
             val status = repository.request("/v1/status")
@@ -126,7 +149,7 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
             val latest: JSONObject
             val group: String
             try {
-                schedule = RadiusSync.fetchScheduleAfterStatus(getApplication(), repository)
+                schedule = RadiusSync.fetchScheduleAfterStatus(getApplication(), repository, manual)
                 latest = repository.reconcileStatus(status, schedule)
                 group = (schedule.opt("group") as? String)?.takeIf { it.isNotBlank() }
                     ?: (repository.request("/v1/viewer/location").opt("group") as? String).orEmpty()
@@ -146,6 +169,10 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
                     timeline = scoped.timeline.takeIf { current.group == group },
                     overnightGrid = scoped.overnightGrid.takeIf { current.group == group })
             }
+            if (manual) {
+                awaitingPlan = false
+                finishCheck(mutable.value.schedule)
+            }
             RadiusSync.enqueue(getApplication())
             refreshChanges()
             val snapshot = mutable.value
@@ -164,7 +191,10 @@ class ViewerModel(app: Application) : AndroidViewModel(app) {
             if (!prefs.optBoolean("push_registered") && prefs.optBoolean("fcm_configured")) PushSupport.register(getApplication())
         } catch (e: CancellationException) { throw e } catch(e: Exception) {
             mutable.update { it.copy(loading = false, offline = true, error = errorLabel(e)) }
-        } finally {withContext(Dispatchers.IO){LocalReminders.rebuild(getApplication())}}
+        } finally {
+            if (awaitingPlan) finishCheck(null)
+            withContext(Dispatchers.IO) { LocalReminders.rebuild(getApplication()) }
+        }
     }
     fun pair(server: String, code: String) { viewModelScope.launch {
         if(!validServer(server) || !code.trim().matches(Regex("[a-fA-F0-9]{64}"))) {

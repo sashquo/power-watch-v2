@@ -4,6 +4,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -20,6 +25,60 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class StudioRefreshUiTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun bothTimesOpenTheSameSheetWithScheduleAndRadius() {
+        val inst = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        val prefs = RadiusSync.prefs(inst.targetContext)
+        val previous = prefs.getBoolean("enabled", false)
+        try {
+            prefs.edit().putBoolean("enabled", true).apply()
+            compose.setContent { ViewerScreen(ViewerState(connected = true), null) }
+            waitStudio("!!document.querySelector('footer') && document.fonts.status==='loaded'")
+            studioEval("document.querySelector('footer').scrollIntoView()")
+            waitStudio("document.querySelector('footer').getBoundingClientRect().bottom <= innerHeight + 1")
+            for (x in listOf(.28f, .72f)) {
+                studioGesture("footer", x)
+                compose.waitForIdle()
+                compose.onNodeWithText("Надіслати зараз").assertIsDisplayed()
+                compose.onNodeWithText("Перевірити графік").assertIsDisplayed()
+                if (x < .5f) {
+                    inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                    compose.waitForIdle()
+                    compose.onNodeWithText("Перевірити графік").assertDoesNotExist()
+                }
+            }
+            val screen = checkNotNull(inst.uiAutomation.takeScreenshot())
+            java.io.File(inst.targetContext.filesDir,"manual.png").outputStream().use {
+                screen.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)
+            }
+            screen.recycle()
+        } finally { prefs.edit().putBoolean("enabled", previous).apply() }
+    }
+
+    @Test fun manualCheckWorksWithoutGarminAndBlocksDoubleTaps() {
+        val prefs = RadiusSync.prefs(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext)
+        val previous = prefs.getBoolean("enabled", false)
+        try {
+            prefs.edit().putBoolean("enabled", false).apply()
+            val busy = mutableStateOf(false)
+            val done = mutableStateOf(false)
+            val clicks = AtomicInteger()
+            compose.setContent {
+                Column(Modifier.systemBarsPadding()) {
+                    SyncActions(busy.value, if (done.value) "Графік перевірено" else null,
+                        if (done.value) "06:14" else "00:06") { clicks.incrementAndGet(); busy.value = true }
+                }
+            }
+            compose.onNodeWithText("Надіслати зараз").assertDoesNotExist()
+            compose.onNodeWithText("Перевірити графік").performClick()
+            compose.onNodeWithText("Перевіряю…").assertIsNotEnabled()
+            compose.onNodeWithText("00:06").assertIsDisplayed()
+            compose.runOnIdle { busy.value = false; done.value = true }
+            compose.onNodeWithText("Графік перевірено").assertIsDisplayed()
+            compose.onNodeWithText("06:14").assertIsDisplayed()
+            assertEquals(1, clicks.get())
+        } finally { prefs.edit().putBoolean("enabled", previous).apply() }
+    }
 
     private fun reading(online: Boolean): JSONObject {
         val now = Instant.now()

@@ -132,7 +132,6 @@ async function status(env) {
 
 async function fetchSchedule(env) {
   const { YASNO_REGION_ID: region, YASNO_DSO_ID: dso, YASNO_GROUP: group } = env;
-  if (!region || !dso || !group || env.YASNO_MAPPING_VERIFIED!=='true') return; // Guard unverified address mapping.
   if (!/^\d+$/.test(region) || !/^\d+$/.test(dso) || !/^\d+\.\d+$/.test(group)) throw new Error('Unverified or malformed YASNO configuration');
   const payload = await providerPayload(env);
   const normalized = parsePlannedResponse(payload, group);
@@ -174,7 +173,7 @@ async function performCron(env) {
   // A relay error must not starve independent schedule and stale checks.
   let gridFailure=false;
   try { await syncGrid(env); } catch { gridFailure=true; }
-  await ensureScheduleCurrent(env,15*60000);
+  await ensureScheduleCurrent(env,{retryMs:15*60000});
   await cancelRestoredReminders(env);
   const meta = await env.DB.prepare('SELECT * FROM schedule_meta WHERE singleton=1').first();
   const age=Date.now()-Date.parse(meta?.fetched_at);
@@ -222,25 +221,48 @@ async function cleanup(env) {
   ]);
 }
 
-async function ensureScheduleCurrent(env,retryMs=60000) {
-  if(env.YASNO_MAPPING_VERIFIED!=='true')return;
+const manualCooldownMs=5*60000;
+function refreshResult({outcome,at,mayBeInFlight},schedule) {
+  if(outcome==='disabled')return {outcome,retry_after_s:0};
+  // The primary group can succeed while the selected group is missing.
+  if(schedule.state!=='FRESH'&&(!mayBeInFlight||schedule.source_error))outcome='failed';
+  const remaining=Date.parse(at)+manualCooldownMs-Date.now();
+  const wait=Number.isFinite(remaining)?Math.max(0,Math.min(manualCooldownMs,remaining)):manualCooldownMs;
+  return {outcome,retry_after_s:Math.ceil(wait/1000)};
+}
+
+async function ensureScheduleCurrent(env,{retryMs=60000,manual=false}={}) {
+  if(env.YASNO_MAPPING_VERIFIED!=='true'||!env.YASNO_REGION_ID||!env.YASNO_DSO_ID||!env.YASNO_GROUP)
+    return {outcome:'disabled'};
   const meta=await env.DB.prepare('SELECT fetched_at,last_error FROM schedule_meta WHERE singleton=1').first();
   const interval=env.SCHEDULE_PROVIDER==='DTEK'?20*60000:15*60000;
   const at=nowIso(),age=Date.parse(at)-Date.parse(meta?.fetched_at);
   const sameDay=Number.isFinite(age)&&kyivDate(meta.fetched_at)===kyivDate(at);
-  if(sameDay&&!meta.last_error&&age>=0&&age<interval)return;
-  // Browser quotas and source failures must not create a per-request retry storm.
-  // At Kyiv midnight yesterday's placeholder can become today's emergency
-  // notice. Check the new date under the same five-minute minimum lease.
-  const retry=env.SCHEDULE_PROVIDER==='DTEK'?(!sameDay||meta.last_error?5*60000:interval):retryMs;
+  if(!manual&&sameDay&&!meta.last_error&&age>=0&&age<interval)return;
+  // A tap bypasses the successful-check TTL, but shares the same atomic
+  // lease with automatic reads, Kyiv midnight retries and cron.
+  let retry=retryMs;
+  if(manual)retry=manualCooldownMs;
+  else if(env.SCHEDULE_PROVIDER==='DTEK')retry=!sameDay||meta.last_error?manualCooldownMs:interval;
   const before=new Date(Date.parse(at)-retry).toISOString();
-  const claim=await env.DB.prepare('INSERT INTO provider_refresh_lock(singleton,last_attempt_at) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET last_attempt_at=excluded.last_attempt_at WHERE last_attempt_at<? RETURNING singleton').bind(at,before).first();
-  if(!claim)return;
-  try{await fetchSchedule(env);}catch(e){
+  const claim=await env.DB.prepare('INSERT INTO provider_refresh_lock(singleton,last_attempt_at) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET last_attempt_at=excluded.last_attempt_at WHERE last_attempt_at<=? RETURNING singleton').bind(at,before).first();
+  if(!claim) {
+    if(!manual)return;
+    const lock=await env.DB.prepare('SELECT last_attempt_at FROM provider_refresh_lock WHERE singleton=1').first();
+    // Until the first success there is no metadata to distinguish a failed
+    // cold start from a pending request. 'recent' only reports the attempt.
+    return {outcome:meta?.last_error?'failed':'recent',at:lock?.last_attempt_at,
+      mayBeInFlight:!meta||meta.fetched_at<lock?.last_attempt_at};
+  }
+  try {
+    await fetchSchedule(env);
+    return {outcome:'checked',at};
+  } catch(e) {
     console.warn('schedule_refresh_failed',e.reason??'provider_unavailable');
     const reason=['yasno_emergency','yasno_waiting'].includes(e.reason)?e.reason:'provider_unavailable';
     await env.DB.prepare("UPDATE schedule_meta SET last_error=? WHERE singleton=1").bind(reason).run();
     await env.DB.prepare("UPDATE provider_cache SET last_error='provider_unavailable' WHERE singleton=1").run();
+    return {outcome:'failed',at};
   }
 }
 
@@ -272,8 +294,12 @@ export default {
       }
       const readEnv=viewerSession?.schedule_group&&viewerSession.schedule_group!==defaultGroup(env)?{...env,SCHEDULE_CONTEXT:{group:viewerSession.schedule_group}}:env;
       if(path==='/v1/schedule'&&request.method==='GET') {
-        if(new URL(request.url).searchParams.get('cached')!=='1')await ensureScheduleCurrent(env);
+        const cached=new URL(request.url).searchParams.get('cached')==='1';
+        const manual=!cached&&request.headers.get('X-Power-Watch-Refresh')==='manual';
+        if(manual&&!viewerSession)return json({error:'forbidden'},403);
+        const refresh=cached?null:await ensureScheduleCurrent(env,{manual});
         const schedule=readEnv.SCHEDULE_CONTEXT?await groupSchedule(env,readEnv.SCHEDULE_CONTEXT.group):await getSchedule(env);
+        if(manual)schedule.refresh=refreshResult(refresh,schedule);
         return json(await withEmergencyReferences(env,schedule));
       }
       const read=await readRoute(request,readEnv,json); if(read)return read;

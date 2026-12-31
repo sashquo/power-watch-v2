@@ -134,6 +134,27 @@ test('DTEK outage recovers a complete same-day YASNO plan and then returns to DT
   assert.equal(calls,1);assert.equal(e.DB.events.size,0);
 });
 
+test('A pending YASNO placeholder after New Year does not hide today or promise power tomorrow',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-31T04:13:00Z')});
+  const e=env(''),p=fallbackPlan(),day=p['1.1'];
+  day.updatedOn='2026-12-30T22:34:32+00:00';
+  day.today.date='2026-12-31T00:00:00+02:00';
+  day.tomorrow.date='2027-01-01T00:00:00+02:00';
+  const neutral={start:0,end:1440,type:'NotPlanned'};
+  day.tomorrow.slots=[neutral];
+  t.mock.method(globalThis,'fetch',async()=>Response.json(p));
+  await handler.scheduled({},e);
+  const current=await(await read(e,'/v1/schedule')).json();
+  assert.equal(current.state,'FRESH');
+  assert.deepEqual(current.days.map(d=>d.status),['ScheduleApplies','WaitingForSchedule']);
+  assert.deepEqual(current.slots.map(s=>[s.start_utc,s.end_utc]),[['2026-12-31T03:30:00.000Z','2026-12-31T05:30:00.000Z']]);
+  assert.deepEqual((await providerPayload(e))['1.1'].tomorrow.slots,[]);
+  for(const slots of [[{...neutral,end:1439}],[{...neutral,start:'0'}],[{...neutral,type:'Definite'}],[neutral,neutral]]) {
+    day.tomorrow.slots=slots;
+    await assert.rejects(()=>providerPayload(e),/provider_unavailable/);
+  }
+});
+
 test('Conflicting fallback notices, incomplete, old and unverified plans never overwrite a same-day DTEK plan',async t=>{
   t.mock.timers.enable({apis:['Date'],now});
   const e=env(fixture());await handler.scheduled({},e);

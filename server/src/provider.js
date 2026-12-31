@@ -129,6 +129,11 @@ function validateFallback(item,calendar,now) {
     if(!day||!Array.isArray(day.slots)||typeof day.date!=='string')throw invalid();
     if(day.date!==date&&(!day.date.startsWith(date+'T')||Date.parse(day.date)!==midnight))throw invalid();
     if(!exact(day.status)) {
+      // YASNO can pad a pending day with a single neutral slot. This is
+      // still an unpublished day, never a promise of uninterrupted power.
+      const [slot]=day.slots;
+      if(day.status==='WaitingForSchedule'&&day.slots.length===1&&
+         slot?.type==='NotPlanned'&&slot.start===0&&slot.end===1440)day.slots=[];
       if(!['EmergencyShutdowns','WaitingForSchedule'].includes(day.status)||day.slots.length)throw invalid();
       // updatedOn is the last status change. An ongoing emergency may span
       // multiple dates. Only an explicitly dated, empty notice can use this.

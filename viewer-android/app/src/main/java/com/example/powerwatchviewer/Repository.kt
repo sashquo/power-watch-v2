@@ -91,14 +91,16 @@ class Repository(private val context: Context) {
         RadiusSync.reset(context)
     }
 
-    suspend fun request(path: String, method: String = "GET", data: JSONObject? = null, origin: String = server, token: String = vault.get("session"), timeoutMillis: Int = 15000, cacheResponse: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun request(path: String, method: String = "GET", data: JSONObject? = null, origin: String = server, token: String = vault.get("session"), timeoutMillis: Int = 15000,
+        cacheResponse: Boolean = true, checkSchedule: Boolean = false): JSONObject = withContext(Dispatchers.IO) {
+        require(!checkSchedule || (path == "/v1/schedule" && method == "GET"))
         // Serialise competing reads of each mutable snapshot across foreground, alarms and workers.
         val mutex = orderedReads[path]
-        if (mutex == null) exchange(path, method, data, origin, token, timeoutMillis, cacheResponse)
-        else mutex.withLock { exchange(path, method, data, origin, token, timeoutMillis, cacheResponse) }
+        if (mutex == null) exchange(path, method, data, origin, token, timeoutMillis, cacheResponse, checkSchedule)
+        else mutex.withLock { exchange(path, method, data, origin, token, timeoutMillis, cacheResponse, checkSchedule) }
     }
     private fun exchange(path: String, method: String, data: JSONObject?, origin: String, token: String,
-        timeoutMillis: Int, cacheResponse: Boolean): JSONObject {
+        timeoutMillis: Int, cacheResponse: Boolean, checkSchedule: Boolean): JSONObject {
         val pairing = path == "/v1/viewer/pair" && method == "POST" && token.isEmpty()
         fun allowed() = pairing || vault.session()?.let { it.matches(origin, token) && it.valid() } == true
         if (!allowed()) throw ApiException(401)
@@ -107,7 +109,8 @@ class Repository(private val context: Context) {
         val c = URL(origin.trimEnd('/') + path).openConnection() as HttpURLConnection
         try {
             c.instanceFollowRedirects = false
-            if (!cacheResponse) c.useCaches = false
+            if (!cacheResponse || checkSchedule) c.useCaches = false
+            if (checkSchedule) c.setRequestProperty("X-Power-Watch-Refresh", "manual")
             c.connectTimeout = minOf(12000,timeoutMillis); c.readTimeout = timeoutMillis; c.requestMethod = method
             c.setRequestProperty("Accept", "application/json")
             if(token.isNotBlank()) c.setRequestProperty("Authorization", "Bearer $token")
@@ -121,7 +124,11 @@ class Repository(private val context: Context) {
             val result = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
             if (!allowed() || (!pairing && selection != requestSelection)) throw ApiException(401)
             if (method == "GET" && cacheResponse) {
-                save(path, result, origin, token, requestSelection)
+                // The action receipt belongs to this tap only. Background readers share the plan.
+                val snapshot = if (checkSchedule && result.has("refresh"))
+                    JSONObject(result, result.keys().asSequence().filterNot { it == "refresh" }.toList().toTypedArray())
+                else result
+                save(path, snapshot, origin, token, requestSelection)
                 // Grouped details have a different baseline from the revision feed.
                 if (path.startsWith("/v1/changes") && !path.startsWith("/v1/changes/grouped-"))
                     rememberChanges(result, origin, token, requestSelection)

@@ -456,6 +456,17 @@
               ]
             },
             "description": "Use 1 to read cached data without initiating provider refresh. Freshness checks still apply."
+          },
+          {
+            "in": "header",
+            "name": "X-Power-Watch-Refresh",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "manual"
+              ]
+            },
+            "description": "Viewer sessions only. Request a provider check before normal expiry, subject to the shared five-minute cooldown. cached=1 always wins."
           }
         ],
         "responses": {
@@ -561,6 +572,30 @@
                       },
                       "maxItems": 2,
                       "description": "Last exact publication for the same civil day and group during emergency suspension. Reference only. Never used as a current plan or for alerts."
+                    },
+                    "refresh": {
+                      "type": "object",
+                      "description": "Only on manual checks. A recent attempt may still be in flight. Always verify state, day status and fetched_at before using a plan.",
+                      "properties": {
+                        "outcome": {
+                          "type": "string",
+                          "enum": [
+                            "checked",
+                            "recent",
+                            "failed",
+                            "disabled"
+                          ]
+                        },
+                        "retry_after_s": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 300
+                        }
+                      },
+                      "required": [
+                        "outcome",
+                        "retry_after_s"
+                      ]
                     }
                   },
                   "required": [
@@ -586,6 +621,16 @@
           },
           "401": {
             "description": "Missing, invalid or expired credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A manual source check requires a Viewer session.",
             "content": {
               "application/json": {
                 "schema": {

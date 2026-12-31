@@ -96,8 +96,25 @@ data class ViewerState(
     val changesCursor: String? = null,val changesLoading: Boolean = false,val changesError: String? = null,val historyIndexPending: Boolean = false,
     val changeDetail: JSONObject? = null,val missingChangeId: String? = null,val stability: JSONObject? = null,val stabilityError: String? = null,
     val energy: JSONObject? = null,val energyLoading: Boolean = false,val energyError: String? = null,val scheduleThreshold: Int = 10,
-    val overnightGrid: GridStart? = null
+    val overnightGrid: GridStart? = null,
+    val scheduleChecking: Boolean = false, val scheduleFeedback: String? = null
 )
+
+// A successful HTTP response can contain a stale fallback, or a recent
+// attempt still in flight. Only an explicit source receipt confirms a check.
+internal fun scheduleCheckFeedback(plan: JSONObject?, now: Long = System.currentTimeMillis()): String {
+    val receipt = plan?.optJSONObject("refresh")
+    val fresh = planIsFresh(plan, now)
+    val retry = (receipt?.optInt("retry_after_s", 0) ?: 0).coerceIn(0, 300)
+    val later = if (retry > 0) " · повтор через ${(retry + 59) / 60} хв" else ""
+    return when (receipt?.optString("outcome")) {
+        "checked" -> if (fresh) "Графік перевірено" else "Не вдалося підтвердити графік"
+        "recent" -> if (fresh) "Нещодавно перевірено$later" else "Запит уже надіслано$later"
+        "disabled" -> "Перевірка недоступна"
+        "failed" -> "Джерело недоступне$later"
+        else -> if (fresh) "Отримано збережений графік" else "Не вдалося перевірити графік"
+    }
+}
 
 internal fun scheduleAdvanced(schedule: JSONObject, status: JSONObject?): Boolean {
     val next = timestamp(schedule.optString("fetched_at")) ?: return false

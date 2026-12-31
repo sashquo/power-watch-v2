@@ -230,7 +230,7 @@ function App({live}) {
     ${(d.schedule||d.stats?.on?.actual!=null)&&html`<${Stats} d=${d}/>`}
     <${Changes} items=${d.changes}/>
     <div class="palettes" role="group" aria-label="Акцентні кольори">${palettes.map(([name,a,b],i)=>html`<button key=${name} aria-label=${name} title=${name} aria-pressed=${i===palette} onClick=${()=>send(`palette/${i}`)} style=${{'--a':a,'--b':b}}><i aria-hidden="true"></i></button>`)}</div>
-    <footer class="reveal" style=${{ '--i': 9 }} ...${activate('radius')} aria-label="Налаштування Garmin Radius">${station?'EcoFlow':'Сенсор'} <time>${updated || (d.sensorTime??'—')}</time> <i></i> Графік ${d.scheduleTime??'—'}</footer>
+    <footer class="reveal" style=${{ '--i': 9 }} ...${activate('radius')} aria-label="Garmin Radius і перевірка графіка">${station?'EcoFlow':'Сенсор'} <time>${updated || (d.sensorTime??'—')}</time> <i></i> Графік ${d.scheduleTime??'—'}</footer>
   </main></div>`;
 }
 

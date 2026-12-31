@@ -27,8 +27,8 @@ internal object RadiusSync {
 
     // /v1/status has already been cached. Preserve the original request failure
     // for normal Viewer handling, while allowing a healthy sensor to reach Radius.
-    suspend fun fetchScheduleAfterStatus(context: Context, repo: Repository): JSONObject = try {
-        repo.request("/v1/schedule")
+    suspend fun fetchScheduleAfterStatus(context: Context, repo: Repository, manual: Boolean = false): JSONObject = try {
+        repo.request("/v1/schedule", checkSchedule = manual, timeoutMillis = if (manual) 30000 else 15000)
     } catch (e: Exception) {
         if (e is IOException || e is org.json.JSONException ||
             (e is ApiException && e.status != 401 && e.status != 403)) {

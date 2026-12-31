@@ -23,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -179,7 +181,8 @@ private fun liveClock(): Long {
                 ModalBottomSheet(onDismissRequest = { radiusOpen = false }, containerColor = DashboardBackground) {
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (model != null) RadiusSettings()
+                        SyncActions(s.scheduleChecking, s.scheduleFeedback,
+                            dashboard.opt("scheduleTime") as? String) { model?.checkSchedule() }
                         if (devices.size > 1 && s.status?.isNull("primary_device_id") == true) {
                             Row(Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -218,6 +221,30 @@ private fun liveClock(): Long {
             confirmButton = { TextButton(onClick = { reconnect = false; model?.disconnect() }) { Text("Продовжити") } },
             dismissButton = { TextButton(onClick = { reconnect = false }) { Text("Назад") } }
         )
+    }
+}
+
+@Composable
+internal fun SyncActions(checking: Boolean, feedback: String?, checkedAt: String?, onCheck: () -> Unit) {
+    RadiusSettings()
+    // Checking the schedule also works when Garmin sync is switched off.
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier.widthIn(max = 440.dp).fillMaxWidth().background(DashboardPanel, shape)
+            .border(1.dp, DashboardLine, shape).padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onCheck, enabled = !checking) {
+                Text(if (checking) "Перевіряю…" else "Перевірити графік",
+                    color = dashboardColor("POWER_ON"), fontFamily = DashboardMono)
+            }
+            Spacer(Modifier.weight(1f))
+            checkedAt?.let { Text(it, color = DashboardMuted, fontFamily = DashboardMono, fontSize = 12.sp) }
+        }
+        feedback?.let {
+            Text(it, Modifier.padding(start = 8.dp, bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                color = DashboardText, fontFamily = DashboardMono, fontSize = 12.sp)
+        }
     }
 }
 
